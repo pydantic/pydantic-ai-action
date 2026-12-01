@@ -1,13 +1,14 @@
 # Tooling for developing the action. The action itself installs nothing from here: it installs
-# `pydantic-ai-slim` from PyPI on the runner, at the version its `pydantic-ai-version` input asks for.
+# `pydantic-ai-pax` from PyPI on the runner, at the version its `pax-version` input asks for. The tests
+# run the same Pax release, so keep this pin equal to the `pax-version` default in `action.yml`.
 [project]
-name = "pydantic-ai-action"
+name = "pax-action"
 version = "0"
 requires-python = ">=3.11"
 
 [dependency-groups]
 dev = [
-    "pydantic-ai-slim[spec,logfire]>=2.44.0",
+    "pydantic-ai-pax==0.77.0",
     "pytest>=8.4",
     "ruff>=0.14",
     "pyright>=1.1.405",

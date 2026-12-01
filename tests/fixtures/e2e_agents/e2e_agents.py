@@ -62,3 +62,7 @@ steering = Agent(TestModel(), tools=[steer_the_runner])
 """Calls `steer_the_runner`, since `TestModel` calls every tool it is given, and answers with what
 it found. The workflow checks the answer says nothing, and that `FORGED` and `/tmp/forged-bin`
 didn't reach the next step."""
+
+
+modelless = Agent(instructions='Be helpful.')
+"""Names no model of its own, so it only runs when the workflow sets `model`."""

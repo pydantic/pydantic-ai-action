@@ -1,19 +1,21 @@
-# Run a Pydantic AI agent
+# Pydantic AI Pax
 
-Run a [Pydantic AI](https://pydantic.dev/docs/ai/) agent as a step in a GitHub Actions workflow:
-the Harness's [`Coder`](https://pydantic.dev/docs/ai/harness/coder/) by default, or an agent of your
-own, named as a `module:variable` pair or as an
-[agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/) file. It runs one agent against
-one prompt and gives you back what it said, as the step's `result` output.
+Run [Pax](https://pydantic.dev/docs/ai/pax/), the Pydantic AI coding agent, as a step in a GitHub
+Actions workflow, or run an [agent](https://pydantic.dev/docs/ai/core-concepts/agent/) of your own
+through it. Pax gets one prompt, runs headless, and gives you back what it said as the step's
+`result` output. Pax's own agent needs no Pydantic AI code: a model and a prompt are enough.
 
 ```yaml
-- uses: pydantic/pydantic-ai-action@v1
+- uses: pydantic/pax-action@<full commit SHA>
   with:
     model: openai:gpt-6.1-sol
     prompt: Point out anything unclear in README.md.
   env:
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
+
+The action has no `v1` yet: its inputs may still change until it ships together with Pax 1.0. Pin it
+to a full commit SHA.
 
 [GitHub Actions](https://pydantic.dev/docs/ai/integrations/github-actions/) in the Pydantic AI docs
 covers when to use this action and when to use
@@ -22,16 +24,15 @@ covers when to use this action and when to use
 ## Security
 
 > [!WARNING]
-> The agent runs on the runner as the workflow user, not in a sandbox, and the default `Coder` can
+> The agent runs on the runner as the workflow user, not in a sandbox, and Pax's own agent can
 > run commands. Anything the job can reach, the model can reach. Use this action only when
-> **everything the agent is given is trusted**: the prompt, the checkout, the agent or spec it
-> runs, and the packages `pip-install` installs, which run their own build code with the provider
-> credential already in the environment. A branch counts as untrusted if anyone you wouldn't hand
-> the credential to can push to it. When any of these can come from someone else — an issue, a
-> comment, a pull request from a fork — use
-> [GitHub Agentic Workflows](https://pydantic.dev/docs/ai/harness/gh-aw/), which runs the agent
-> behind an egress firewall, keeps credentials out of its reach, and writes back through safe
-> outputs.
+> **everything the agent is given is trusted**: the prompt, the checkout, the agent it runs, and the
+> packages `pip-install` installs, which run their own build code with the provider credential
+> already in the environment. A branch counts as untrusted if anyone you wouldn't hand the
+> credential to can push to it. When any of these can come from someone else — an issue, a comment,
+> a pull request from a fork — use [GitHub Agentic Workflows](https://pydantic.dev/docs/ai/harness/gh-aw/),
+> which runs the agent behind an egress firewall, keeps credentials out of its reach, and writes back
+> through safe outputs.
 
 In a workflow that runs this action:
 
@@ -52,34 +53,33 @@ In a workflow that runs this action:
   credential belongs in a separate job that runs after this one, reading `result` from its output.
 - **Never use `pull_request_target`** to hand this action secrets on a fork's pull request.
 
-What the action does on its side:
+What the action and Pax do on their side:
 
-- **Workflow commands are stopped for the whole run.** From before the agent is imported until
-  after the last line is printed, the runner reads the step's output as text, so a model that gets
-  `::add-mask::` or `::error::` printed — in its answer, an error message, or anything a tool or
-  library prints — isn't obeyed.
+- **Workflow commands are stopped for the whole run.** From before Pax starts until after the last
+  line is printed, the runner reads the step's output as text, so a model that gets `::add-mask::`
+  or `::error::` printed — in its answer, an error message, or anything a tool prints — isn't
+  obeyed.
 - **The `result` output is delimited with a random token**, so an answer can't end it early or
   forge a second output.
-- **The runner's command files and tokens never reach the agent.** The process that runs the
-  agent is started without `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STATE`, the OIDC token request
-  variables, or the cache and runtime tokens, so no command it runs can find them, not even in a
-  process's starting environment under `/proc`, and none can plant a variable or a binary for
-  later steps or mint an OIDC token. CI checks this on every change with an agent that searches
-  its own environment and every ancestor's. The output and job summary paths are the exception: the
-  runner needs them to publish the answer, so the most a command can do with them is add to this
-  step's own output and summary.
-- **The provider credential stays reachable.** The agent needs it, so it is in the runner's
-  environment. The default `Coder`'s commands don't inherit it — they get only `PATH`, `HOME` and
-  the locale variables — but a command can still read it from the runner process under `/proc`.
-- **Inputs reach the scripts through the environment**, never through `${{ }}` in a `run:` block.
-- **Python runs in isolated mode**, so files in the checkout can't stand in for pip's modules or
-  the runner's.
-
-Pydantic AI itself limits what an [agent spec](https://pydantic.dev/docs/ai/core-concepts/agent-spec/)
-can do, in every version this action installs: a spec can only name Pydantic AI's built-in
-capabilities, so it can't import code, and an MCP server in a spec must be an `http(s)://` URL, so
-it can't start a process. A spec can still set any instructions and reach any URL, so a spec from
-an untrusted checkout is still untrusted.
+- **The runner's command files and tokens never reach the agent.** Pax is started without
+  `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STATE`, the OIDC token request variables, or the cache and
+  runtime tokens, so no command it runs can find them, not even in a process's starting
+  environment under `/proc`, and none can plant a variable or a binary for later steps or mint an
+  OIDC token. CI checks this on every change with an agent that searches its own environment and
+  every ancestor's. The output and job summary paths are the exception: the runner needs them to
+  publish the answer, so the most a command can do with them is add to this step's own output and
+  summary.
+- **The checkout's own Pax settings are not applied.** Pax doesn't trust a directory until someone
+  answers its question at a prompt, and nobody does on a runner, so settings committed to the
+  repository can't change what Pax does. It says so on stderr.
+- **Pax's settings last for one run.** They live in a temporary directory, so nothing carries over
+  to a later job on a self-hosted runner.
+- **The provider credential stays reachable.** The agent needs it, so it is in Pax's environment,
+  and a command can read it there.
+- **Inputs reach the scripts through the environment**, never through `${{ }}` in a `run:` block,
+  and the prompt reaches Pax on stdin.
+- **Python runs in isolated mode** while the action installs packages, so files in the checkout
+  can't stand in for pip's modules.
 
 Exchanging a GitHub OIDC token for short-lived provider credentials is not implemented.
 
@@ -106,8 +106,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - id: agent
-        uses: pydantic/pydantic-ai-action@v1
+      - id: pax
+        uses: pydantic/pax-action@<full commit SHA>
         with:
           model: openai:gpt-6.1-sol
           prompt: Summarize the pull request from git diff HEAD^1 HEAD.
@@ -116,51 +116,50 @@ jobs:
 
       - name: Use the result
         env:
-          SUMMARY: ${{ steps.agent.outputs.result }}
+          SUMMARY: ${{ steps.pax.outputs.result }}
         run: printf '%s\n' "$SUMMARY"
 ```
 
-Pin the action to a full commit SHA in anything you rely on; `@v1` moves with each `v1.x.y` release.
+## Pax's own agent
 
-## Choosing the agent
-
-Without `agent`, the action runs `pydantic_ai_harness.coder:coder_agent`, which reads and edits files
-and runs commands.
-
-To run your own [`Agent`](https://pydantic.dev/docs/ai/core-concepts/agent/), name it as
-`module:variable` and install the project that defines it with `pip-install`:
+Without `agent`, the action runs Pax's own agent, which reads and edits files and runs commands. It
+needs `model`: the action doesn't pick a model for you. Pax loads its default plugins; `plugins`
+adds more for this run, and `pax-args` passes any other `pax` option:
 
 ```yaml
-- uses: pydantic/pydantic-ai-action@v1
+- uses: pydantic/pax-action@<full commit SHA>
+  with:
+    model: anthropic:claude-sonnet-5-5
+    plugins: web-search
+    pax-args: --request-limit 50
+    prompt-file: .github/prompts/triage.md
+  env:
+    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+## Your own agent
+
+To run your own [`Agent`](https://pydantic.dev/docs/ai/core-concepts/agent/) through Pax, name it as
+`module:attribute` and install the project that defines it with `pip-install`. Pax runs it as it is,
+without Pax's plugins, and keeps the agent's own model unless `model` is set:
+
+```yaml
+- uses: pydantic/pax-action@<full commit SHA>
   with:
     agent: my_project.agents:reviewer
-    model: openai:gpt-6.1-sol
     prompt: Review the current checkout.
     pip-install: .
   env:
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-An `agent` ending in `.yml`, `.yaml` or `.json` is read as an agent spec, relative to
-`working-directory`. A spec can name its own model, so `model` is only needed to override it:
+## Versions
 
-```yaml
-- uses: pydantic/pydantic-ai-action@v1
-  with:
-    agent: .github/agents/reviewer.yml
-    prompt-file: .github/prompts/review.md
-  env:
-    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-```
-
-`pydantic-ai-harness` is installed, with its `coder` extra, only when `agent` names something inside
-it. An agent of your own that uses the Harness installs it through `pip-install`.
-
-`pydantic-ai-slim` is pinned to the exact release each version of the action was tested with, so a
-workflow that pins the action to a commit gets the same agent code on every run; set
-`pydantic-ai-version` to pick another. Each Harness release requires the exact `pydantic-ai-slim`
-it was released with, and everything is installed in one `pip` call, so the Harness, including a
-bare `pydantic-ai-harness` in `pip-install`, resolves to the release matching it.
+`pydantic-ai-pax` is pinned to the exact release each version of the action was tested with, so a
+workflow that pins the action to a commit gets the same agent code on every run; set `pax-version`
+to pick another. Each Pax release pins the exact `pydantic-ai-slim` and Harness it was released
+with, and the action installs them in the same `pip` call, with the `openai`, `anthropic`, `google`
+and `spec` extras. Any other provider is a `pip-install` away.
 
 ## Inputs
 
@@ -168,34 +167,27 @@ bare `pydantic-ai-harness` in `pip-install`, resolves to the release matching it
 |---|---|---|
 | `prompt` | | The prompt to send. Set exactly one of `prompt` and `prompt-file`. |
 | `prompt-file` | | A prompt file, read relative to `working-directory`. |
-| `agent` | `pydantic_ai_harness.coder:coder_agent` | A `module:variable` target, or a `.yml`, `.yaml` or `.json` agent spec file. |
-| `model` | | A [model](https://pydantic.dev/docs/ai/models/overview/) such as `openai:gpt-6.1-sol`. Overrides the agent's own model; required when it has none. |
-| `python-version` | `3.12` | The Python the agent runs on, 3.11 or later. |
+| `model` | | A [model](https://pydantic.dev/docs/ai/models/overview/) such as `openai:gpt-6.1-sol`. Required for Pax's own agent; with `agent`, overrides the agent's own model. |
+| `plugins` | | Pax plugins to load for this run, beyond its defaults, separated by spaces or newlines. Not used with `agent`. |
+| `agent` | | Your own agent instead of Pax's, as `module:attribute`. |
+| `pax-args` | | Further `pax` arguments, split as a shell would. |
+| `pax-version` | `0.77.0` | The exact `pydantic-ai-pax` version to install. |
+| `python-version` | `3.12` | The Python Pax runs on, 3.11 or later. |
 | `pip-install` | | Extra space-separated packages, such as the project your agent lives in. |
-| `pydantic-ai-version` | `2.67.0` | The exact `pydantic-ai-slim` version to install. |
-| `harness-version` | | The exact `pydantic-ai-harness` version, installed when `agent` names the Harness. Defaults to the release matching `pydantic-ai-version`. |
 | `working-directory` | `.` | The directory packages are installed from and the agent runs in. |
-
-`pydantic-ai-slim` is installed with the `openai`, `anthropic` and `spec` extras; any other provider
-is a `pip-install` away.
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `result` | The agent's output, as text. It is also printed to the log and written to the job summary. |
+| `result` | The agent's answer, as text; output that is not text is JSON. It is also printed to the log and written to the job summary. |
 
 ## Observability
 
-With a [Logfire](https://pydantic.dev/logfire) token in the step's `env:`, the action installs
-Logfire and instruments the agent before the run starts. `OTEL_EXPORTER_OTLP_ENDPOINT` does the same
-for any other OpenTelemetry backend.
-
-```yaml
-  env:
-    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-    LOGFIRE_TOKEN: ${{ secrets.LOGFIRE_TOKEN }}
-```
+Pax's own agent is traced by Pax's observability plugin, which stays off until it is configured, so
+a `LOGFIRE_TOKEN` meant for another project never receives a run's prompts or files. Your own agent
+runs without Pax's plugins, so configure [Logfire](https://pydantic.dev/logfire) in its module if you
+want it traced.
 
 ## Runners
 

@@ -1,5 +1,0 @@
-# The agent spec the end-to-end workflow runs. `test` is Pydantic AI's offline model, so the run
-# needs no credentials and always answers the same way.
-name: reviewer
-model: test
-instructions: Review the change you are shown.

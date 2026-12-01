@@ -1,5 +1,5 @@
-name: Run a Pydantic AI agent
-description: Run a Pydantic AI agent on a GitHub Actions runner, from Python or an agent spec file.
+name: Pydantic AI Pax
+description: Run Pax, the Pydantic AI coding agent, or your own Pydantic AI agent on a GitHub Actions runner.
 author: Pydantic
 branding:
   icon: cpu
@@ -14,28 +14,32 @@ inputs:
     description: A prompt file, resolved relative to working-directory. Set exactly one of prompt and prompt-file.
     required: false
     default: ''
-  agent:
-    description: A module:variable agent target, or an agent spec file ending in .yml, .yaml, or .json.
-    required: false
-    default: pydantic_ai_harness.coder:coder_agent
   model:
-    description: A model identifier, such as openai:gpt-6.1-sol. Overrides the model the agent carries; required when it carries none.
+    description: A model identifier, such as openai:gpt-6.1-sol. Required for Pax's own agent; with agent, overrides the model the agent carries.
     required: false
     default: ''
+  plugins:
+    description: Pax plugins to load for this run, beyond the ones Pax loads by default, separated by spaces or newlines. Not used with agent.
+    required: false
+    default: ''
+  agent:
+    description: Your own agent instead of Pax's, as a module:attribute target such as my_package.agents:reviewer. Install its package with pip-install.
+    required: false
+    default: ''
+  pax-args:
+    description: Further pax command-line arguments, split as a shell would, for options the inputs above don't cover.
+    required: false
+    default: ''
+  pax-version:
+    description: The exact pydantic-ai-pax version to install. Defaults to the one this version of the action was tested with.
+    required: false
+    default: '0.77.0'
   python-version:
-    description: The Python version to run the agent on, 3.11 or later.
+    description: The Python version to run Pax on, 3.11 or later.
     required: false
     default: '3.12'
   pip-install:
     description: Extra space-separated packages to install, such as the project that provides your own agent.
-    required: false
-    default: ''
-  pydantic-ai-version:
-    description: The exact pydantic-ai-slim version to install. Defaults to the one this release of the action was tested with.
-    required: false
-    default: '2.67.0'
-  harness-version:
-    description: The exact pydantic-ai-harness version, installed when agent names the Harness. Defaults to the release matching pydantic-ai-version.
     required: false
     default: ''
   working-directory:
@@ -45,7 +49,7 @@ inputs:
 
 outputs:
   result:
-    description: The agent's output.
+    description: The agent's answer; output that is not text is JSON.
     value: ${{ steps.run-agent.outputs.result }}
 
 runs:
@@ -56,13 +60,11 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Install the agent
+    - name: Install Pax
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        AGENT: ${{ inputs.agent }}
-        PYDANTIC_AI_VERSION: ${{ inputs.pydantic-ai-version }}
-        HARNESS_VERSION: ${{ inputs.harness-version }}
+        PAX_VERSION: ${{ inputs.pax-version }}
         EXTRA_PACKAGES: ${{ inputs.pip-install }}
       run: |
         # Pydantic AI needs 3.11 or later. On 3.10, pip wouldn't fail: it would quietly install the
@@ -72,39 +74,16 @@ runs:
           exit 1
         fi
 
-        # Exact versions, so a workflow that pins this action to a commit installs the same agent
+        # An exact version, so a workflow that pins this action to a commit installs the same agent
         # code on every run, rather than whatever was published since.
-        exact_version() {
-          if [[ ! "$2" =~ ^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?$ ]]; then
-            echo "::error::$1 takes an exact version, such as $3, not '$2'."
-            exit 1
-          fi
-        }
-        exact_version pydantic-ai-version "$PYDANTIC_AI_VERSION" 2.67.0
-
-        packages=("pydantic-ai-slim[openai,anthropic,spec]==$PYDANTIC_AI_VERSION")
-
-        # The Harness is what the default agent comes from, so it is installed when the agent
-        # target names it and left out otherwise: a workflow running its own agent doesn't pay
-        # for it, or have its dependencies resolved against a package it never imports.
-        # `coder` adds what the Coder needs beyond the base install: without it, importing the
-        # Coder fails, and its `grep` has no ripgrep to filter by file type.
-        if [[ "$AGENT" == pydantic_ai_harness.* || "$AGENT" == pydantic_ai_harness:* ]]; then
-          # Each Harness release pins the exact pydantic-ai-slim it was released with, and both go
-          # in one pip call, so an unpinned Harness resolves to the release matching it.
-          if [[ -n "$HARNESS_VERSION" ]]; then
-            exact_version harness-version "$HARNESS_VERSION" 0.67.0
-            packages+=("pydantic-ai-harness[coder]==$HARNESS_VERSION")
-          else
-            packages+=("pydantic-ai-harness[coder]")
-          fi
+        if [[ ! "$PAX_VERSION" =~ ^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?$ ]]; then
+          echo "::error::pax-version takes an exact version, such as 0.77.0, not '$PAX_VERSION'."
+          exit 1
         fi
 
-        # The credential the workflow already set is what turns tracing on, so a run that is
-        # meant to be traced doesn't also have to remember to install the package that does it.
-        if [[ -n "${LOGFIRE_TOKEN:-}" || -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
-          packages+=("logfire>=4.39.0")
-        fi
+        # Each Pax release pins the exact Harness and pydantic-ai-slim it was released with. The
+        # provider extras add the SDKs the common model providers need, at that same version.
+        packages=("pydantic-ai-pax==$PAX_VERSION" "pydantic-ai-slim[openai,anthropic,google,spec]")
 
         if [[ -n "$EXTRA_PACKAGES" ]]; then
           read -r -a extra_packages <<< "$EXTRA_PACKAGES"
@@ -120,10 +99,12 @@ runs:
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        PAI_AGENT: ${{ inputs.agent }}
-        PAI_MODEL: ${{ inputs.model }}
-        PAI_PROMPT: ${{ inputs.prompt }}
-        PAI_PROMPT_FILE: ${{ inputs.prompt-file }}
+        PAX_AGENT: ${{ inputs.agent }}
+        PAX_MODEL: ${{ inputs.model }}
+        PAX_PLUGINS: ${{ inputs.plugins }}
+        PAX_ARGS: ${{ inputs.pax-args }}
+        PAX_PROMPT: ${{ inputs.prompt }}
+        PAX_PROMPT_FILE: ${{ inputs.prompt-file }}
       # Started without the runner's command files and tokens, rather than only having the runner
       # drop them once it is running: a process's starting environment stays readable under
       # `/proc` to every command it runs, and `exec` leaves no shell above it still holding them.

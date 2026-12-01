@@ -84,24 +84,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - id: spec
-        name: Run an agent spec that names its own model
+      - id: pax
+        name: Run Pax's own agent
         # The job exists to run the action as checked out, so the workspace form is the point.
         uses: ./ # zizmor: ignore[self-repository]
         with:
           python-version: ${{ matrix.python-version }}
-          agent: tests/fixtures/reviewer.yml
+          model: test
           prompt: Review the change.
 
       - id: prompt-file
-        name: Run an agent spec from a prompt file, overriding its model
+        name: Run your own agent from a prompt file, giving it a model
         # The job exists to run the action as checked out, so the workspace form is the point.
         uses: ./ # zizmor: ignore[self-repository]
         with:
           python-version: ${{ matrix.python-version }}
-          agent: tests/fixtures/reviewer.yml
+          agent: e2e_agents:modelless
           model: test
           prompt-file: tests/fixtures/prompt.md
+          pip-install: ./tests/fixtures/e2e_agents
 
       - id: forging
         name: Run a Python agent installed from the checkout
@@ -133,7 +134,7 @@ jobs:
         uses: ./ # zizmor: ignore[self-repository]
         with:
           python-version: '3.10'
-          agent: tests/fixtures/reviewer.yml
+          model: test
           prompt: Review the change.
 
       - name: Check Python 3.10 was refused
@@ -144,13 +145,14 @@ jobs:
 
       - name: Check each answer came back whole
         env:
-          SPEC: ${{ steps.spec.outputs.result }}
+          PAX: ${{ steps.pax.outputs.result }}
           PROMPT_FILE: ${{ steps.prompt-file.outputs.result }}
           FORGING: ${{ steps.forging.outputs.result }}
           STEERING: ${{ steps.steering.outputs.result }}
         run: |
           status=0
-          [[ "$SPEC" == 'success (no tool calls)' ]] || { echo 'spec: unexpected result'; status=1; }
+          # The `test` model calls each of Pax's tools, so its answer varies with them; it has to be there.
+          [[ -n "$PAX" ]] || { echo 'pax: no answer'; status=1; }
           [[ "$PROMPT_FILE" == 'success (no tool calls)' ]] || { echo 'prompt-file: unexpected result'; status=1; }
           # A bare `EOF` line and a `name=value` line would each end or split a statically
           # delimited output; the answer has to survive with both intact.
