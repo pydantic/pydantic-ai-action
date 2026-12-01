@@ -1,0 +1,17 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 7,
+    "title": "Crash on empty input",
+    "body": "Running `tool run` with no arguments crashes.",
+    "user": {"login": "reporter", "type": "User"},
+    "author_association": "NONE"
+  },
+  "comment": {
+    "id": 1001,
+    "body": "@pax can you find the cause?",
+    "user": {"login": "maintainer", "type": "User"},
+    "author_association": "MEMBER"
+  },
+  "repository": {"full_name": "acme/widgets"}
+}

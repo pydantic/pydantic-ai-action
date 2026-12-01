@@ -18,6 +18,11 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+# `python3 -I` leaves the script's own directory off `sys.path`; this is the action's directory, not the checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import mention
+
 _RUNNER_COMMAND_FILES = ('GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY')
 """Files the runner reads back once the step ends: whatever is appended to them steers the steps after it."""
 
@@ -67,11 +72,16 @@ def _answer(stdout: str) -> str:
     return stdout.removesuffix('\n')
 
 
-def _read_prompt() -> str:
-    """Return the prompt, from the `prompt` input or the file `prompt-file` names."""
+def _read_prompt(*, optional: bool = False) -> str:
+    """Return the prompt, from the `prompt` input or the file `prompt-file` names.
+
+    With `optional`, as in mention mode where they are standing instructions, neither may be set.
+    """
     prompt = os.environ.get('PAX_PROMPT', '')
     prompt_file = os.environ.get('PAX_PROMPT_FILE', '')
     # A prompt of only whitespace would still be sent, and paid for; it counts as no prompt at all.
+    if optional and not prompt.strip() and not prompt_file.strip():
+        return ''
     if bool(prompt.strip()) == bool(prompt_file.strip()):
         raise ValueError('set exactly one of `prompt` and `prompt-file`')
 
@@ -160,13 +170,35 @@ def main() -> int:
         return _run(github_output, step_summary)
 
 
+def _mention_prompt() -> str | None:
+    """The prompt for a mention-mode event, or None when the event is one to skip."""
+    event_name = os.environ['GITHUB_EVENT_NAME']
+    event = mention.load_event(os.environ['GITHUB_EVENT_PATH'])
+    return mention.decide(
+        event_name,
+        event,
+        os.environ.get('PAX_TRIGGER_PHRASE', ''),
+        os.environ.get('PAX_TRUSTED_ASSOCIATIONS', ''),
+        _read_prompt(optional=True),
+    )
+
+
 def _run(github_output: str | None, step_summary: str | None) -> int:
     # Pax's settings for this run only: a runner's home can outlive the job on a self-hosted machine.
     with tempfile.TemporaryDirectory(dir=os.environ.get('RUNNER_TEMP') or None) as settings:
         try:
-            prompt = _read_prompt()
+            if os.environ.get('GITHUB_EVENT_NAME') in mention.MENTION_EVENTS:
+                prompt = _mention_prompt()
+                if prompt is None:
+                    # The action skips the run before it gets here; this covers running the script alone.
+                    print('Skipped: not a mention from a trusted author.')
+                    if github_output:
+                        _append_github_output(github_output, '')
+                    return 0
+            else:
+                prompt = _read_prompt()
             command = _pax_command(Path(settings) / 'settings.db')
-        except ValueError as error:
+        except (ValueError, OSError, KeyError) as error:
             print(f'error: {error}', file=sys.stderr)
             return 2
 

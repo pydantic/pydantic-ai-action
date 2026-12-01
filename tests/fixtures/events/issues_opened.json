@@ -1,0 +1,11 @@
+{
+  "action": "opened",
+  "issue": {
+    "number": 30,
+    "title": "Flaky test",
+    "body": "@pax please look into why test_sync is flaky.",
+    "user": {"login": "maintainer", "type": "User"},
+    "author_association": "COLLABORATOR"
+  },
+  "repository": {"full_name": "acme/widgets"}
+}

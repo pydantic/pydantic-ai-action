@@ -120,6 +120,66 @@ jobs:
         run: printf '%s\n' "$SUMMARY"
 ```
 
+## Mention mode
+
+On an `issue_comment`, `pull_request_review_comment` or `issues` event, the action answers when someone
+mentions it, as `claude-code-action` does, but the agent never holds a GitHub write token. The action
+posts a "working on it" comment, runs the agent, and edits that comment into the agent's answer.
+
+```yaml
+name: Ask Pax
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  pax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: pydantic/pax-action@<full commit SHA>
+        with:
+          model: openai:gpt-6.1-sol
+          # Optional: standing instructions, put before the mention.
+          prompt: Answer briefly, and cite the files you read.
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+- **The trigger.** The comment (or, for `issues`, the issue body) must contain `trigger-phrase`,
+  `@pax` by default. Comments by bots never run it.
+- **Trusted authors only.** The author's `author_association` must be in `trusted-associations`,
+  `OWNER MEMBER COLLABORATOR` by default. A mention from anyone else is skipped, however it is worded.
+  Widening the list lets those people steer an agent that runs commands with your provider credential.
+- **Skipped runs.** With no trigger phrase, an untrusted author or a bot, the action prints a notice,
+  sets `skipped` to `true`, leaves `result` empty and never runs Pax.
+- **The prompt** is built from the event: the repository, the issue or pull request number and title,
+  its description, and the comment with the trigger phrase kept. It sits in a section marked as
+  user-provided content. `prompt` or `prompt-file`, if set, go before it as standing instructions;
+  on other events they stay required.
+- **The agent has no write token.** `github-token`, `${{ github.token }}` by default, goes only to the
+  two small steps outside the agent's process that post and edit the comment. A reply to a review
+  comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
+  and a failed run edits the comment into a note linking to the run.
+- The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
+  head. The agent reads what is checked out and what the event says; it can't push or comment itself.
+
+Our own reviewers use [GitHub Agentic Workflows](https://pydantic.dev/docs/ai/harness/gh-aw/) instead,
+which also covers mentions from people outside the repository.
+
 ## Pax's own agent
 
 Without `agent`, the action runs Pax's own agent, which reads and edits files and runs commands. It
@@ -165,7 +225,7 @@ and `spec` extras. Any other provider is a `pip-install` away.
 
 | Input | Default | Description |
 |---|---|---|
-| `prompt` | | The prompt to send. Set exactly one of `prompt` and `prompt-file`. |
+| `prompt` | | The prompt to send. Set exactly one of `prompt` and `prompt-file`; in mention mode, either is optional standing instructions. |
 | `prompt-file` | | A prompt file, read relative to `working-directory`. |
 | `model` | | A [model](https://pydantic.dev/docs/ai/models/overview/) such as `openai:gpt-6.1-sol`. Required for Pax's own agent; with `agent`, overrides the agent's own model. |
 | `plugins` | | Pax plugins to load for this run, beyond its defaults, separated by spaces or newlines. Not used with `agent`. |
@@ -175,12 +235,17 @@ and `spec` extras. Any other provider is a `pip-install` away.
 | `python-version` | `3.12` | The Python Pax runs on, 3.11 or later. |
 | `pip-install` | | Extra space-separated packages, such as the project your agent lives in. |
 | `working-directory` | `.` | The directory packages are installed from and the agent runs in. |
+| `trigger-phrase` | `@pax` | In mention mode, the text a comment or issue must contain for the action to answer it. |
+| `trusted-associations` | `OWNER MEMBER COLLABORATOR` | In mention mode, the author associations whose mentions are answered, separated by spaces. |
+| `github-token` | `${{ github.token }}` | In mention mode, the token that posts and edits the reply comment. Only those two steps get it, never the agent. |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `result` | The agent's answer, as text; output that is not text is JSON. It is also printed to the log and written to the job summary. |
+| `result` | The agent's answer, as text; output that is not text is JSON. It is also printed to the log and written to the job summary. Empty when the run was skipped. |
+| `skipped` | `true` when a mention was skipped: no trigger phrase, an author who is not trusted, or a bot. |
+| `comment-id` | The id of the reply comment, in mention mode when the agent ran. |
 
 ## Observability
 

@@ -32,7 +32,18 @@ RUNNER_STATE = {
     'ACTIONS_RESULTS_URL': 'https://results.actions.example/',
 }
 
-INPUTS = ('PAX_AGENT', 'PAX_MODEL', 'PAX_PLUGINS', 'PAX_ARGS', 'PAX_PROMPT', 'PAX_PROMPT_FILE')
+INPUTS = (
+    'PAX_AGENT',
+    'PAX_MODEL',
+    'PAX_PLUGINS',
+    'PAX_ARGS',
+    'PAX_PROMPT',
+    'PAX_PROMPT_FILE',
+    'PAX_TRIGGER_PHRASE',
+    'PAX_TRUSTED_ASSOCIATIONS',
+    'GITHUB_EVENT_NAME',
+    'GITHUB_EVENT_PATH',
+)
 
 
 @pytest.fixture

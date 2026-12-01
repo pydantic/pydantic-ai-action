@@ -1,0 +1,18 @@
+{
+  "action": "created",
+  "pull_request": {
+    "number": 12,
+    "title": "Add retry to the client",
+    "body": "Retries failed requests.",
+    "user": {"login": "contributor", "type": "User"},
+    "author_association": "CONTRIBUTOR"
+  },
+  "comment": {
+    "id": 2001,
+    "body": "@pax why is this sleep here?",
+    "path": "client.py",
+    "user": {"login": "reviewer", "type": "User"},
+    "author_association": "COLLABORATOR"
+  },
+  "repository": {"full_name": "acme/widgets"}
+}

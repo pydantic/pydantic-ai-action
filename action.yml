@@ -7,7 +7,7 @@ branding:
 
 inputs:
   prompt:
-    description: The prompt to send to the agent. Set exactly one of prompt and prompt-file.
+    description: The prompt to send to the agent. Set exactly one of prompt and prompt-file, except on a mention event, where either is optional standing instructions.
     required: false
     default: ''
   prompt-file:
@@ -46,11 +46,29 @@ inputs:
     description: The directory that packages are installed from and the agent runs in.
     required: false
     default: .
+  trigger-phrase:
+    description: On issue_comment, pull_request_review_comment and issues events, the text a comment or issue must contain for the agent to answer it.
+    required: false
+    default: '@pax'
+  trusted-associations:
+    description: The author associations, separated by spaces, whose mentions the agent answers on those events.
+    required: false
+    default: OWNER MEMBER COLLABORATOR
+  github-token:
+    description: The token that posts and edits the reply comment on mention events. Only the two steps that do that receive it, never the agent.
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   result:
-    description: The agent's answer; output that is not text is JSON.
+    description: The agent's answer; output that is not text is JSON. Empty when the run was skipped.
     value: ${{ steps.run-agent.outputs.result }}
+  skipped:
+    description: "'true' when a mention event was skipped: no trigger phrase, an author who is not trusted, or a bot."
+    value: ${{ steps.mention.outputs.skipped }}
+  comment-id:
+    description: The id of the reply comment, on mention events that ran.
+    value: ${{ steps.mention.outputs.comment-id }}
 
 runs:
   using: composite
@@ -60,7 +78,19 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
+    # The only step before the agent that holds a GitHub token. On a mention event it decides whether
+    # to answer and posts the tracking comment; on any other event it does nothing.
+    - name: Check for a mention
+      id: mention
+      shell: bash
+      env:
+        PAX_GITHUB_TOKEN: ${{ inputs.github-token }}
+        PAX_TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
+        PAX_TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
+      run: python3 -I "$GITHUB_ACTION_PATH/post.py" start
+
     - name: Install Pax
+      if: steps.mention.outputs.skipped != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -96,6 +126,7 @@ runs:
 
     - name: Run the agent
       id: run-agent
+      if: steps.mention.outputs.skipped != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -105,6 +136,8 @@ runs:
         PAX_ARGS: ${{ inputs.pax-args }}
         PAX_PROMPT: ${{ inputs.prompt }}
         PAX_PROMPT_FILE: ${{ inputs.prompt-file }}
+        PAX_TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
+        PAX_TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
       # Started without the runner's command files and tokens, rather than only having the runner
       # drop them once it is running: a process's starting environment stays readable under
       # `/proc` to every command it runs, and `exec` leaves no shell above it still holding them.
@@ -115,3 +148,15 @@ runs:
           -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
           -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL -u ACTIONS_RESULTS_URL \
           python3 -I "$GITHUB_ACTION_PATH/runner.py"
+
+    # Outside the agent's process, so the token never reaches it. The answer is model text: it goes
+    # through the environment, never into the script.
+    - name: Post the answer
+      if: always() && steps.mention.outputs.comment-id != ''
+      shell: bash
+      env:
+        PAX_GITHUB_TOKEN: ${{ inputs.github-token }}
+        PAX_COMMENT_ID: ${{ steps.mention.outputs.comment-id }}
+        PAX_RESULT: ${{ steps.run-agent.outputs.result }}
+        PAX_RUN_OUTCOME: ${{ steps.run-agent.outcome }}
+      run: python3 -I "$GITHUB_ACTION_PATH/post.py" finish

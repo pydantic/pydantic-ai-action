@@ -1,0 +1,18 @@
+{
+  "action": "created",
+  "issue": {
+    "number": 12,
+    "title": "Add retry to the client",
+    "body": "Retries failed requests.",
+    "user": {"login": "contributor", "type": "User"},
+    "author_association": "CONTRIBUTOR",
+    "pull_request": {"url": "https://api.github.com/repos/acme/widgets/pulls/12"}
+  },
+  "comment": {
+    "id": 1002,
+    "body": "Looks fine. @pax is the backoff correct?",
+    "user": {"login": "maintainer", "type": "User"},
+    "author_association": "OWNER"
+  },
+  "repository": {"full_name": "acme/widgets"}
+}
