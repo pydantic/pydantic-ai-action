@@ -139,17 +139,12 @@ def test_bot_author_skips():
     assert mention.decide('issue_comment', event, '@pax', TRUSTED) is None
 
 
-@pytest.mark.parametrize('action', ['deleted', 'closed', 'labeled'])
+@pytest.mark.parametrize('action', ['edited', 'deleted', 'closed', 'labeled'])
 def test_other_actions_skip(action: str):
+    """Only a new comment or issue is a request: editing one that was already answered isn't another."""
     event = load('issue_comment')
     event['action'] = action
     assert mention.decide('issue_comment', event, '@pax', TRUSTED) is None
-
-
-def test_edited_comment_runs():
-    event = load('issue_comment')
-    event['action'] = 'edited'
-    assert mention.decide('issue_comment', event, '@pax', TRUSTED) is not None
 
 
 def test_missing_bodies_are_empty():

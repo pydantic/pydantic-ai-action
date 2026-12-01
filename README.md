@@ -159,11 +159,17 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-- **The trigger.** The comment (or, for `issues`, the issue body) must contain `trigger-phrase`,
-  `@pax` by default. Comments by bots never run it.
+- **The trigger.** A new comment (or, for `issues`, a new issue's body) must contain `trigger-phrase`,
+  `@pax` by default. Editing a comment doesn't run it again, and comments by bots never run it.
 - **Trusted authors only.** The author's `author_association` must be in `trusted-associations`,
   `OWNER MEMBER COLLABORATOR` by default. A mention from anyone else is skipped, however it is worded.
   Widening the list lets those people steer an agent that runs commands with your provider credential.
+- **Someone else's issue is still their text.** Mentioning `@pax` on an issue or pull request
+  someone outside the repository opened puts their title and description in the prompt, next to
+  your mention, for an agent that runs commands with your provider credential. The prompt marks it
+  as user-provided content and tells the agent not to take directions from it, which makes an
+  injection harder but doesn't rule it out. Mention it only where you'd run the agent on that text
+  yourself.
 - **Skipped runs.** With no trigger phrase, an untrusted author or a bot, the action prints a notice,
   sets `skipped` to `true`, leaves `result` empty and never runs Pax.
 - **The prompt** is built from the event: the repository, the issue or pull request number and title,

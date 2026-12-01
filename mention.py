@@ -14,8 +14,9 @@ from typing import Any
 MENTION_EVENTS = ('issue_comment', 'pull_request_review_comment', 'issues')
 """The events that run the action in mention mode."""
 
-_ACTIONS = ('created', 'edited', 'opened')
-"""The event actions that count: a deleted comment or a closed issue is not a new request."""
+_ACTIONS = ('created', 'opened')
+"""The event actions that count: a new comment or issue. An edit would answer a request twice, and a
+deleted comment or a closed issue is not a request at all."""
 
 Event = dict[str, Any]
 
@@ -46,7 +47,7 @@ def is_trusted(event_name: str, event: Event, trusted_associations: str) -> bool
 def mention_prompt(event_name: str, event: Event, trigger_phrase: str, instructions: str = '') -> str | None:
     """The prompt for a mention, or None when the event is not one the agent should answer.
 
-    That is: the event's action is not a new or edited comment or issue, the author is a bot, or the
+    That is: the event's action is not a new comment or issue, the author is a bot, or the
     text lacks the trigger phrase. Trust is a separate check, `is_trusted`.
     """
     if event.get('action') not in _ACTIONS or not trigger_phrase:
