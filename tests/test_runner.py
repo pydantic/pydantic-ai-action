@@ -276,11 +276,13 @@ def test_agent_cannot_see_runner_state(inputs: Path, monkeypatch: MonkeyPatch, c
         monkeypatch.setenv(name, value)
     monkeypatch.setenv('GITHUB_OUTPUT', str(inputs / 'output'))
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(inputs / 'summary'))
-    monkeypatch.setenv('PAX_AGENT', 'e2e_agents:steering')
+    # Pax's live environment only: pytest's own starting environment, under `/proc`, holds whatever the
+    # CI runner gave it, which the action's `exec env -u` keeps out and the end-to-end job checks.
+    monkeypatch.setenv('PAX_AGENT', 'e2e_agents:peeking')
     monkeypatch.setenv('PAX_PROMPT', 'Review the diff.')
 
     assert runner.main() == 0
 
-    assert 'found: nothing' in capsys.readouterr().out
+    assert 'live: nothing' in capsys.readouterr().out
     assert (inputs / 'output').read_text().startswith('result<<EOF_')
     assert (inputs / 'summary').read_text()

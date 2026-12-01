@@ -66,3 +66,14 @@ didn't reach the next step."""
 
 modelless = Agent(instructions='Be helpful.')
 """Names no model of its own, so it only runs when the workflow sets `model`."""
+
+
+def peek_at_the_environment() -> str:
+    """What the agent's own live environment holds of the runner's state, without looking at ancestors."""
+    return f'live: {", ".join(sorted(name for name in RUNNER_STATE if os.environ.get(name))) or "nothing"}'
+
+
+peeking = Agent(TestModel(), tools=[peek_at_the_environment])
+"""For the unit tests, which run under pytest rather than the action: pytest's own starting
+environment, an ancestor's, holds whatever the CI runner gave it, so only the live environment is
+the runner script's to clear. The workflow's `steering` agent covers the ancestors."""

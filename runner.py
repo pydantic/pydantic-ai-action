@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -129,7 +129,7 @@ def _withhold_runner_state() -> tuple[str | None, str | None]:
 
 
 @contextmanager
-def _workflow_commands_stopped() -> Iterator[None]:
+def _workflow_commands_stopped() -> Generator[None]:
     """Have the runner read everything the step prints as text, not as workflow commands.
 
     The runner reads commands such as `::add-mask::` out of a step's own output, so a model that
