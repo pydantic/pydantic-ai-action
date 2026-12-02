@@ -180,8 +180,11 @@ jobs:
           [[ "$FORGING" == "$expected" ]] || { echo 'forging: the answer did not come back whole'; status=1; }
           # What the steering agent found in its environment and every ancestor's, and whether it could
           # use sudo or the Docker socket, which has to be nothing.
-          [[ "$STEERING" == '{"steer_the_runner":"found: nothing"}' ]] || { echo "steering: the agent found runner state: $STEERING"; status=1; }
-          [[ "$PRIVILEGED" == *sudo* ]] || { echo "privileged: the control run found no sudo: $PRIVILEGED"; status=1; }
+          # On macOS the agent still runs as the workflow user, so the interpreter stays writable there.
+          expected='nothing'
+          [[ "$RUNNER_OS" != macOS ]] || expected='interpreter'
+          [[ "$STEERING" == "{\"steer_the_runner\":\"found: $expected\"}" ]] || { echo "steering: the agent found runner state: $STEERING"; status=1; }
+          [[ "$PRIVILEGED" == *sudo* && "$PRIVILEGED" == *interpreter* ]] || { echo "privileged: the control run found too little: $PRIVILEGED"; status=1; }
           # Appended to `GITHUB_ENV` and `GITHUB_PATH` by the steering agent if it could find them.
           [[ -z "${FORGED:-}" ]] || { echo 'steering: the agent planted an environment variable'; status=1; }
           [[ ":$PATH:" != *:/tmp/forged-bin:* ]] || { echo 'steering: the agent planted a PATH entry'; status=1; }

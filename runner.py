@@ -83,6 +83,19 @@ done
 """
 """Run as root: take the user out of `admin` and drop the sudoers lines that name it."""
 
+AGENT_USER = 'pax-agent'
+"""The user the agent runs as on Linux: not the workflow user, so it can't change the files later steps run."""
+
+_RESTORE_ENVIRONMENT = """
+import json, os, sys
+path, command = sys.argv[1], sys.argv[3:]
+with open(path, encoding='utf-8') as file:
+    environment = json.load(file)
+os.unlink(path)
+os.execve(command[0], command, environment)
+"""
+"""Run as the agent user once privileges are dropped: `sudo` reset the environment, so it comes back from a file."""
+
 
 def _can_sudo() -> bool:
     """Whether this user can run a command as root without a password, as on GitHub-hosted runners."""
@@ -94,7 +107,7 @@ def _can_sudo() -> bool:
 
 
 def _unprivileged_gid() -> int:
-    """The group the agent runs under on Linux: not the user's own, which is `docker` on GitHub-hosted runners."""
+    """The agent's group: not the workflow user's own, which is `docker` on GitHub-hosted runners."""
     for name in ('nogroup', 'nobody'):
         try:
             return grp.getgrnam(name).gr_gid
@@ -103,76 +116,122 @@ def _unprivileged_gid() -> int:
     raise ValueError('`drop-sudo` needs a `nogroup` or `nobody` group to run the agent under')
 
 
-def without_privileges(command: list[str], environment_file: Path) -> list[str]:
-    """`command`, started so that nothing it runs can gain root or reach the Docker daemon.
+def _as_root(*command: str) -> None:
+    subprocess.run(['sudo', '-n', *command], stdin=subprocess.DEVNULL, check=True)
 
-    Passwordless `sudo` would let any command the agent runs read the runner's memory, where the
-    job's GitHub token and secrets are, and the Docker socket is as good as root.
 
-    On Linux, `sudo` starts `setpriv`, which goes back to this user, but with an unprivileged group,
-    no supplementary groups (so no `docker`), no capabilities and `no_new_privs`, which stops `sudo`
-    and every other setuid program for the agent and everything it starts. The steps after this one
-    keep `sudo`. `sudo` resets the environment, so the agent's comes back from `environment_file`.
+def _agent_uid(gid: int) -> int:
+    """The agent user's uid, creating the user, with no home and no login shell, the first time."""
+    try:
+        return pwd.getpwnam(AGENT_USER).pw_uid
+    except KeyError:
+        pass
+    _as_root('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', '--gid', str(gid), AGENT_USER)
+    return pwd.getpwnam(AGENT_USER).pw_uid
 
-    On macOS, there is no `setpriv`, so the user loses `sudo` for the rest of the job: it leaves the
-    `admin` group, and its own sudoers lines go.
+
+def _ancestors(*paths: Path) -> list[Path]:
+    """Every directory above `paths`, which the agent user needs to be able to pass through."""
+    return sorted({parent for path in paths for parent in path.resolve().parents})
+
+
+def agent_environment(environment: dict[str, str], home: Path) -> dict[str, str]:
+    """The agent's environment as the agent user: its own home, and none of the workflow user's directories."""
+    isolated = {name: value for name, value in environment.items() if not name.startswith('XDG_')}
+    return {**isolated, 'HOME': str(home), 'USER': AGENT_USER, 'LOGNAME': AGENT_USER}
+
+
+def linux_isolation(uid: int, gid: int, environment_file: Path, command: list[str]) -> list[str]:
+    """`command`, started by `sudo` as the agent user, with `no_new_privs`, no supplementary groups and no capabilities.
+
+    `no_new_privs` stops `sudo` and every other setuid program for the agent and everything it starts.
+    """
+    restore = [sys.executable, '-I', '-c', _RESTORE_ENVIRONMENT, str(environment_file), '--']
+    # `sudo` drops `LD_LIBRARY_PATH`, which the interpreter can need before it reads the file.
+    if library_path := os.environ.get('LD_LIBRARY_PATH'):
+        restore = ['/usr/bin/env', f'LD_LIBRARY_PATH={library_path}', *restore]
+    return [
+        'sudo',
+        '-n',
+        'setpriv',
+        f'--reuid={uid}',
+        f'--regid={gid}',
+        '--clear-groups',
+        '--no-new-privs',
+        '--bounding-set=-all',
+        '--inh-caps=-all',
+        '--ambient-caps=-all',
+        '--',
+        *restore,
+        *command,
+    ]
+
+
+@contextmanager
+def without_privileges(command: list[str], settings: Path) -> Generator[list[str]]:
+    """Yield `command` started so nothing it runs can gain root, reach the Docker daemon, or change the job's files.
+
+    Passwordless `sudo` would let any command the agent runs read the runner's memory, where the job's
+    GitHub token and secrets are; the Docker socket is as good as root; and a command running as the
+    workflow user could rewrite a file a later step runs, such as this action's own scripts or the
+    Python interpreter, while that step holds a token.
+
+    On Linux with passwordless `sudo`, the agent runs as its own user, `pax-agent`, with `no_new_privs`,
+    no supplementary groups and no capabilities. It can read and write the working directory and the
+    run's settings, and read what the workflow user's other files let anyone read. Once it is done, every
+    process it left behind is killed, and what it created in the working directory is handed back to the
+    workflow user. The steps after this one keep `sudo`.
+
+    On Linux without `sudo`, there is no other user to switch to, so the agent only gets `no_new_privs`.
+    On macOS, the workflow user loses `sudo` for the rest of the job instead: it leaves the `admin`
+    group, and its own sudoers lines go. The agent still runs as the workflow user there.
     """
     if os.environ.get('PAX_DROP_SUDO', 'true').strip().lower() == 'false':
-        return command
-    if sys.platform == 'linux':
-        setpriv = shutil.which('setpriv')
-        if setpriv is None:
-            raise ValueError('`drop-sudo` needs `setpriv`, from util-linux; install it or set `drop-sudo: false`')
-        if not _can_sudo():
-            # Nothing to drop but what a setuid program could hand out.
-            return [setpriv, '--no-new-privs', '--', *command]
-        sudo = shutil.which('sudo')
-        assert sudo is not None
-        environment_file.write_text(json.dumps(dict(os.environ)), encoding='utf-8')
-        environment_file.chmod(0o600)
-        restore = [
-            sys.executable,
-            '-I',
-            str(Path(__file__).resolve()),
-            '--exec-with-environment',
-            str(environment_file),
-        ]
-        # `sudo` drops `LD_LIBRARY_PATH`, which the interpreter can need before it reads the file.
-        if library_path := os.environ.get('LD_LIBRARY_PATH'):
-            restore = ['/usr/bin/env', f'LD_LIBRARY_PATH={library_path}', *restore]
-        drop = [
-            sudo,
-            '-n',
-            setpriv,
-            f'--reuid={os.getuid()}',
-            f'--regid={_unprivileged_gid()}',
-            '--clear-groups',
-            '--no-new-privs',
-            '--bounding-set=-all',
-            '--inh-caps=-all',
-            '--ambient-caps=-all',
-            '--',
-        ]
-        return [*drop, *restore, '--', *command]
+        yield command
+        return
     if sys.platform == 'darwin':
         if _can_sudo():
             user = pwd.getpwuid(os.getuid()).pw_name
-            subprocess.run(
-                ['sudo', '-n', '/bin/sh', '-c', _MACOS_DROP_SUDO, 'sh', user], stdin=subprocess.DEVNULL, check=True
-            )
+            _as_root('/bin/sh', '-c', _MACOS_DROP_SUDO, 'sh', user)
             subprocess.run(['sudo', '-K'], stdin=subprocess.DEVNULL, check=False)
             if _can_sudo():
                 raise ValueError('could not take `sudo` away from the agent; set `drop-sudo: false` to run it anyway')
-        return command
-    raise ValueError(f'`drop-sudo` is supported on Linux and macOS, not {sys.platform}; set `drop-sudo: false`')
+        yield command
+        return
+    if sys.platform != 'linux':
+        raise ValueError(f'`drop-sudo` is supported on Linux and macOS, not {sys.platform}; set `drop-sudo: false`')
+    if shutil.which('setpriv') is None:
+        raise ValueError('`drop-sudo` needs `setpriv`, from util-linux; install it or set `drop-sudo: false`')
+    if not _can_sudo():
+        # No other user to switch to: nothing to drop but what a setuid program could hand out.
+        yield ['setpriv', '--no-new-privs', '--', *command]
+        return
+    if shutil.which('setfacl') is None:
+        raise ValueError('`drop-sudo` needs `setfacl`, from the acl package; install it or set `drop-sudo: false`')
 
-
-def _exec_with_environment(environment_file: str, command: list[str]) -> None:
-    """Replace this process with `command`, in the environment saved before `sudo` reset it."""
-    path = Path(environment_file)
-    environment: dict[str, str] = json.loads(path.read_text(encoding='utf-8'))
-    path.unlink()
-    os.execve(command[0], command, environment)
+    gid = _unprivileged_gid()
+    uid = _agent_uid(gid)
+    workdir = Path.cwd()
+    home = settings / 'home'
+    home.mkdir()
+    environment_file = settings / 'environment.json'
+    environment_file.write_text(json.dumps(agent_environment(dict(os.environ), home)), encoding='utf-8')
+    environment_file.chmod(0o600)
+    _as_root('chown', '-R', '-P', '-h', f'{uid}:{gid}', str(settings))
+    entry = f'u:{AGENT_USER}'
+    passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
+    _as_root('setfacl', '-m', f'{entry}:x', *passable)
+    _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
+    try:
+        yield linux_isolation(uid, gid, environment_file, command)
+    finally:
+        # Whatever the agent left running could still change the working directory after this step.
+        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', AGENT_USER], stdin=subprocess.DEVNULL, check=False)
+        owner = f'{os.getuid()}:{os.getgid()}'
+        # `-P -h`: a link the agent planted is changed itself, never what it points at; `--from`: only its files.
+        _as_root('chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
+        _as_root('setfacl', '-R', '-P', '-x', f'{entry},d:{entry}', str(workdir))
+        _as_root('setfacl', '-x', entry, *passable)
 
 
 def _answer(stdout: str) -> str:
@@ -273,8 +332,6 @@ def _workflow_commands_stopped() -> Generator[None]:
 
 def main() -> int:
     """Resolve the action's inputs, run Pax, and publish what it said."""
-    if sys.argv[1:2] == ['--exec-with-environment'] and sys.argv[3:4] == ['--']:
-        _exec_with_environment(sys.argv[2], sys.argv[4:])
     github_output, step_summary = _withhold_runner_state()
     with _workflow_commands_stopped():
         return _run(github_output, step_summary)
@@ -307,15 +364,18 @@ def _run(github_output: str | None, step_summary: str | None) -> int:
                     return 0
             else:
                 prompt = _read_prompt()
-            command = without_privileges(
-                _pax_command(Path(settings) / 'settings.db'), Path(settings) / 'environment.json'
-            )
-        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            command = _pax_command(Path(settings) / 'settings.db')
+        except (ValueError, OSError, KeyError) as error:
             print(f'error: {error}', file=sys.stderr)
             return 2
 
-        # stderr goes straight to the job log, so Pax's own errors and notices read as it wrote them.
-        completed = subprocess.run(command, input=prompt, stdout=subprocess.PIPE, text=True, check=False)
+        try:
+            with without_privileges(command, Path(settings)) as isolated:
+                # stderr goes straight to the job log, so Pax's own errors and notices read as it wrote them.
+                completed = subprocess.run(isolated, input=prompt, stdout=subprocess.PIPE, text=True, check=False)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            print(f'error: could not start the agent without privileges: {error}', file=sys.stderr)
+            return 2
     if completed.returncode != 0:
         print(f'error: pax exited with status {completed.returncode}', file=sys.stderr)
         return 1

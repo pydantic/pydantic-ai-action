@@ -55,7 +55,7 @@ inputs:
     required: false
     default: OWNER MEMBER COLLABORATOR
   drop-sudo:
-    description: Start the agent unable to use sudo, setuid programs or the Docker socket, any of which would let a command it runs read the runner's memory, where the job's GitHub token and secrets are. On macOS, sudo stays gone for the rest of the job. Set to false only for a fully trusted run.
+    description: On Linux, run the agent as its own user, unable to use sudo, setuid programs or the Docker socket, or to change the files later steps run. On macOS, take sudo away for the rest of the job. Set to false only for a fully trusted run.
     required: false
     default: 'true'
   github-token:

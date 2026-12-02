@@ -5,6 +5,7 @@ The custom-agent tests run the agents in `tests/fixtures/e2e_agents`, importable
 which calls every tool it has, so each test runs in its own temporary directory.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -305,43 +306,33 @@ def test_agent_cannot_see_runner_state(inputs: Path, monkeypatch: MonkeyPatch, c
 
 def test_drop_sudo_false_runs_the_command_as_is(inputs: Path, monkeypatch: MonkeyPatch):
     monkeypatch.setenv('PAX_DROP_SUDO', 'false')
-    assert runner.without_privileges(['pax'], inputs / 'environment.json') == ['pax']
+    with runner.without_privileges(['pax'], inputs) as command:
+        assert command == ['pax']
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='setpriv is Linux-only')
 def test_without_sudo_the_agent_still_gets_no_new_privs(inputs: Path):
-    command = runner.without_privileges(['pax'], inputs / 'environment.json')
-    assert command[1:] == ['--no-new-privs', '--', 'pax']
-    status = subprocess.run(
-        [*command[:-1], 'grep', 'NoNewPrivs', '/proc/self/status'], capture_output=True, text=True, check=True
-    )
+    with runner.without_privileges(['grep', 'NoNewPrivs', '/proc/self/status'], inputs) as command:
+        status = subprocess.run(command, capture_output=True, text=True, check=True)
     assert status.stdout.split() == ['NoNewPrivs:', '1']
 
 
-def test_with_sudo_the_agent_gets_its_environment_back_without_root(inputs: Path, monkeypatch: MonkeyPatch):
-    """On Linux, `sudo` starts `setpriv` back as this user, and the saved environment is restored after it."""
-    monkeypatch.setattr(runner.sys, 'platform', 'linux')
-    monkeypatch.setattr(runner, '_can_sudo', lambda: True)
-
-    def which(name: str) -> str:
-        return f'/usr/bin/{name}'
-
-    monkeypatch.setattr(runner.shutil, 'which', which)
-    monkeypatch.setenv('PAX_TEST_SECRET', 'kept')
+def test_the_agent_user_starts_under_setpriv_and_gets_its_environment_back(inputs: Path):
+    """`sudo` starts `setpriv` as the agent user; the saved environment is restored after it."""
     environment_file = inputs / 'environment.json'
+    environment_file.write_text(json.dumps({'PATH': os.environ['PATH'], 'PAX_TEST_SECRET': 'kept'}))
 
-    command = runner.without_privileges(['pax', '-p', '-'], environment_file)
+    command = runner.linux_isolation(1234, 65534, environment_file, ['pax', '-p', '-'])
 
     separator = command.index('--')
-    assert command[:3] == ['/usr/bin/sudo', '-n', '/usr/bin/setpriv']
-    assert {'--clear-groups', '--no-new-privs', f'--reuid={os.getuid()}'} <= set(command[3:separator])
-    assert command[-4:] == ['--', 'pax', '-p', '-']
-    assert environment_file.stat().st_mode & 0o777 == 0o600
+    assert command[:3] == ['sudo', '-n', 'setpriv']
+    assert {'--reuid=1234', '--regid=65534', '--clear-groups', '--no-new-privs'} <= set(command[3:separator])
+    assert command[-3:] == ['pax', '-p', '-']
 
-    # What runs once `setpriv` has dropped root: the restore step, here started directly.
-    restore = command[separator + 1 : -4]
+    # What runs once `setpriv` has switched users: the restore step, here started directly.
+    restore = command[separator + 1 : -3]
     shown = subprocess.run(
-        [*restore, '--', sys.executable, '-c', 'import os; print(os.environ["PAX_TEST_SECRET"])'],
+        [*restore, sys.executable, '-c', 'import os; print(os.environ["PAX_TEST_SECRET"])'],
         env={'PATH': os.environ['PATH']},
         capture_output=True,
         text=True,
@@ -351,7 +342,18 @@ def test_with_sudo_the_agent_gets_its_environment_back_without_root(inputs: Path
     assert not environment_file.exists()
 
 
+def test_the_agent_user_gets_its_own_home(inputs: Path):
+    environment = {'HOME': '/home/runner', 'XDG_CONFIG_HOME': '/home/runner/.config', 'OPENAI_API_KEY': 'sk-x'}
+    assert runner.agent_environment(environment, inputs / 'home') == {
+        'HOME': str(inputs / 'home'),
+        'USER': 'pax-agent',
+        'LOGNAME': 'pax-agent',
+        'OPENAI_API_KEY': 'sk-x',
+    }
+
+
 def test_drop_sudo_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
     monkeypatch.setattr(runner.sys, 'platform', 'win32')
     with pytest.raises(ValueError, match='supported on Linux and macOS'):
-        runner.without_privileges(['pax'], inputs / 'environment.json')
+        with runner.without_privileges(['pax'], inputs):
+            pass
