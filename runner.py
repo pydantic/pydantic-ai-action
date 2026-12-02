@@ -76,7 +76,9 @@ if dseditgroup -o checkmember -m "$user" admin >/dev/null 2>&1; then
   dseditgroup -o edit -d "$user" -t user admin
 fi
 for file in /etc/sudoers /etc/sudoers.d/*; do
-  [ -f "$file" ] && sed -i '' -E "/^[[:space:]]*$user[[:space:]]/d" "$file"
+  if [ -f "$file" ]; then
+    sed -i '' -E "/^[[:space:]]*$user[[:space:]]/d" "$file"
+  fi
 done
 """
 """Run as root: take the user out of `admin` and drop the sudoers lines that name it."""
