@@ -352,6 +352,30 @@ def test_start_answers_a_mention_on_macos_without_isolation(mention_env: Path, m
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize('platform', ['linux', 'darwin'])
+def test_start_warns_about_a_mention_without_isolation(
+    mention_env: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str], platform: str
+):
+    fake_send(monkeypatch)
+    monkeypatch.setattr(post.sys, 'platform', platform)
+    monkeypatch.setenv('PAX_ISOLATE_AGENT', 'false')
+    set_event(monkeypatch, mention_env, 'issue_comment', load('issue_comment'))
+
+    assert post.main(['post.py', 'start']) == 0
+
+    assert capsys.readouterr().out.startswith('::warning::Mention mode is running with isolate-agent: false')
+
+
+def test_start_does_not_warn_with_isolation(mention_env: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]):
+    fake_send(monkeypatch)
+    monkeypatch.setattr(post.sys, 'platform', 'linux')
+    set_event(monkeypatch, mention_env, 'issue_comment', load('issue_comment'))
+
+    assert post.main(['post.py', 'start']) == 0
+
+    assert '::warning::' not in capsys.readouterr().out
+
+
 def test_start_skips_without_posting(mention_env: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]):
     calls = fake_send(monkeypatch)
     event = load('issue_comment')

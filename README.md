@@ -186,6 +186,9 @@ jobs:
 - **Linux only.** On macOS the agent can't be isolated from the rest of the job (see
   [Security](#security)), so a mention fails the run with an error instead of being answered, unless
   `isolate-agent` is `false`.
+- **`isolate-agent: false` fits only a repository where everyone who can open an issue or pull
+  request is trusted, such as a private one.** Their text reaches the agent, which then runs as the
+  workflow user, on any runner. The action prints a warning whenever mention mode runs that way.
 - **The trigger.** A new comment (or, for `issues`, a new issue's body) must contain `trigger-phrase`,
   `@pax` by default. Editing a comment doesn't run it again, and comments by bots never run it.
 - **Trusted authors only.** The author's `author_association` must be in `trusted-associations`,

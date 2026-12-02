@@ -254,12 +254,19 @@ def start() -> int:
         _set_output('skipped', 'true')
         return 0
 
-    if sys.platform == 'darwin' and os.environ.get('PAX_ISOLATE_AGENT', 'true').strip().lower() != 'false':
+    isolated = os.environ.get('PAX_ISOLATE_AGENT', 'true').strip().lower() != 'false'
+    if sys.platform == 'darwin' and isolated:
         print(
             '::error::Mention mode runs the agent on text from the issue or pull request, and the action can only '
             'isolate the agent from the rest of the job on Linux. Run mention mode on a Linux runner.'
         )
         return 1
+    if not isolated:
+        print(
+            '::warning::Mention mode is running with isolate-agent: false, so the agent runs as the workflow user '
+            'on text anyone who can open an issue or pull request here wrote. That fits only a repository where '
+            'all of them are trusted, such as a private one.'
+        )
 
     call = create_comment_call(
         os.environ['GITHUB_API_URL'],
