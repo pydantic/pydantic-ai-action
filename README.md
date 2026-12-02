@@ -190,7 +190,9 @@ jobs:
   long enough piece of it, along with well-known token formats. A model set on leaking one can still
   encode it some other way. Images are removed, since GitHub fetches them as the comment renders, and
   links to hosts other than GitHub's show their URL as code instead of being clickable. The answer
-  in the log and the job summary is redacted the same way; the `result` output is not.
+  in the log and the job summary is redacted the same way; the `result` output is not. A re-run with
+  step debug logging prints outputs, and passing `result` on as a job output masks only a secret's
+  exact value, so a transformed one survives both.
 - The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
   head. The agent reads what is checked out and what the event says; it can't push or comment itself.
 
