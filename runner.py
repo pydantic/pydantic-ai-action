@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 # `python3 -I` leaves the script's own directory off `sys.path`; this is the action's directory, not the checkout.
@@ -235,36 +235,40 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         raise ValueError('`drop-sudo` needs `setfacl`, from the acl package; install it or set `drop-sudo: false`')
 
     gid = _unprivileged_gid()
-    user, uid = _create_agent_user(gid)
     workdir = Path.cwd()
-    home = settings / 'home'
-    home.mkdir()
-    environment_file = settings / 'environment.json'
-    environment_file.write_text(json.dumps(agent_environment(dict(os.environ), user, home)), encoding='utf-8')
-    environment_file.chmod(0o600)
-    _as_root('chown', '-R', '-P', '-h', f'{uid}:{gid}', str(settings))
-    entry = f'u:{user}'
-    passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
-    _as_root('setfacl', '-m', f'{entry}:x', *passable)
-    _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
-    # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
-    tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
-    guarded = world_writable(*tools)
-    for chunk in _chunks(guarded):
-        _as_root('setfacl', '-m', f'{entry}:rX', *chunk)
-    try:
-        yield linux_isolation(uid, gid, environment_file, command)
-    finally:
-        # Whatever the agent left running could still change the working directory after this step.
-        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', user], stdin=subprocess.DEVNULL, check=False)
-        owner = f'{os.getuid()}:{os.getgid()}'
+    owner = f'{os.getuid()}:{os.getgid()}'
+    # Each undo is registered as soon as what it undoes exists, so a setup that fails halfway still leaves
+    # no user, ACL entry or file of the agent's behind.
+    with ExitStack() as cleanup:
+        user, uid = _create_agent_user(gid)
+        cleanup.callback(_as_root, 'userdel', user)
+
+        home = settings / 'home'
+        home.mkdir()
+        environment_file = settings / 'environment.json'
+        environment_file.write_text(json.dumps(agent_environment(dict(os.environ), user, home)), encoding='utf-8')
+        environment_file.chmod(0o600)
+        _as_root('chown', '-R', '-P', '-h', f'{uid}:{gid}', str(settings))
         # `-P -h`: a link the agent planted is changed itself, never what it points at; `--from`: only its files.
-        _as_root('chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
-        _as_root('setfacl', '-R', '-P', '-x', f'{entry},d:{entry}', str(workdir))
-        _as_root('setfacl', '-x', entry, *passable)
-        for chunk in _chunks(guarded):
-            _as_root('setfacl', '-x', entry, *chunk)
-        _as_root('userdel', user)
+        cleanup.callback(_as_root, 'chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
+
+        entry = f'u:{user}'
+        passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
+        _as_root('setfacl', '-m', f'{entry}:x', *passable)
+        cleanup.callback(_as_root, 'setfacl', '-x', entry, *passable)
+        _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
+        cleanup.callback(_as_root, 'setfacl', '-R', '-P', '-x', f'{entry},d:{entry}', str(workdir))
+
+        # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
+        tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
+        for chunk in _chunks(world_writable(*tools)):
+            _as_root('setfacl', '-m', f'{entry}:rX', *chunk)
+            cleanup.callback(_as_root, 'setfacl', '-x', entry, *chunk)
+
+        # Undone first, as the last registered: whatever the agent left running could otherwise still
+        # change the working directory after its files are handed back.
+        cleanup.callback(subprocess.run, ['sudo', '-n', 'pkill', '-KILL', '-u', user], stdin=subprocess.DEVNULL)
+        yield linux_isolation(uid, gid, environment_file, command)
 
 
 def _answer(stdout: str) -> str:
