@@ -38,7 +38,8 @@ In a workflow that runs this action:
 
 - **Keep `permissions:` at the minimum** the job needs, and don't pass `GITHUB_TOKEN` to the step.
 - **Check out with `persist-credentials: false`**, so the checkout doesn't leave a credential on
-  disk for the agent to read.
+  disk for the agent to read. With `drop-sudo` on, the action refuses to run the agent when the
+  checkout's git config keeps one.
 - **Guard `pull_request` jobs to your own repository's branches.** A fork's pull request gets no
   secrets, so the step would fail anyway, and its prompt and code are the attacker's. To make a
   person approve each run, put the job in an
@@ -69,8 +70,11 @@ What the action and Pax do on their side:
   `sudo` and every other setuid program, with no supplementary groups, so the Docker socket is out
   of reach, and with no capabilities. It can read and write the working directory, and read what
   the workflow user's other files let anyone read; the runner's tool cache, which anyone may write on
-  hosted runners, stays read-only to it. Once it is done, anything it left running is
-  killed, what it created is handed back to the workflow user, and the user is deleted. The steps after it keep `sudo`.
+  hosted runners, and the checkout's `.git` directory, where a planted hook would run in a later
+  git step, stay read-only to it. Once it is done, anything it left running is killed, what it
+  created is handed back to the workflow user, and the user is deleted; if a process can't be
+  stopped, the run fails and the user and its files are left for you to inspect. The steps after
+  it keep `sudo`.
   Without passwordless `sudo`, there is no other user to switch to, and the agent only gets
   `no_new_privs`. `drop-sudo: false` turns all of this off.
 - **On macOS, the workflow user loses `sudo` for the rest of the job**, so the agent can't read the

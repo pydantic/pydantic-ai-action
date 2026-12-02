@@ -369,3 +369,35 @@ def test_world_writable_finds_what_anyone_may_write_without_following_links(tmp_
     (tmp_path / 'link').symlink_to(shared)
 
     assert sorted(runner.world_writable(tmp_path)) == [str(shared), str(shared / 'module.py')]
+
+
+def _git(*args: str, cwd: Path) -> None:
+    subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_persisted_git_credentials(tmp_path: Path):
+    _git('init', '-q', cwd=tmp_path)
+    assert runner.persisted_git_credentials(tmp_path) == []
+
+    _git('config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic eA==', cwd=tmp_path)
+    assert runner.persisted_git_credentials(tmp_path) == ['http.https://github.com/.extraheader']
+
+
+def test_persisted_git_credentials_follow_includes(tmp_path: Path):
+    """`actions/checkout` can keep the credential in a file the checkout's config includes."""
+    (tmp_path / 'credentials.config').write_text('[credential]\n\thelper = store\n')
+    _git('init', '-q', 'repo', cwd=tmp_path)
+    _git('config', 'include.path', str(tmp_path / 'credentials.config'), cwd=tmp_path / 'repo')
+    assert runner.persisted_git_credentials(tmp_path / 'repo') == ['credential.helper']
+
+
+def test_no_git_credentials_outside_a_repository(tmp_path: Path):
+    assert runner.persisted_git_credentials(tmp_path) == []
+
+
+def test_the_agent_does_not_run_with_a_persisted_git_credential(inputs: Path):
+    _git('init', '-q', cwd=inputs)
+    _git('config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic eA==', cwd=inputs)
+    with pytest.raises(ValueError, match='persist-credentials: false'):
+        with runner.without_privileges(['pax'], inputs):
+            pass

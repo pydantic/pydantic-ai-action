@@ -156,6 +156,73 @@ def world_writable(*roots: Path) -> list[str]:
     return list(found)
 
 
+def persisted_git_credentials(workdir: Path) -> list[str]:
+    """The keys in the checkout's own git config, includes followed, that hand git a credential.
+
+    `actions/checkout` leaves the job's `GITHUB_TOKEN` in an `extraheader` unless told
+    `persist-credentials: false`, and the agent can read the checkout's git config.
+    """
+    found = subprocess.run(
+        [
+            'git',
+            '-C',
+            str(workdir),
+            'config',
+            '--local',
+            '--includes',
+            '--name-only',
+            '--get-regexp',
+            r'extraheader$|^credential\..*helper$',
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # 1: none; anything else, such as not being in a repository, has no config of its own to hold one.
+    return sorted(set(found.stdout.split())) if found.returncode == 0 else []
+
+
+def _git_dir(workdir: Path) -> Path | None:
+    found = subprocess.run(
+        ['git', '-C', str(workdir), 'rev-parse', '--absolute-git-dir'],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return Path(found.stdout.strip()) if found.returncode == 0 else None
+
+
+def _stop_processes(user: str, uid: int, gid: int) -> None:
+    """Kill every process `user` has, or raise.
+
+    `kill -1` from that user signals all of them in one pass of the kernel, which a process can't fork its
+    way out of; checking afterwards makes sure.
+    """
+    for _ in range(10):
+        subprocess.run(
+            [
+                'sudo',
+                '-n',
+                'setpriv',
+                f'--reuid={uid}',
+                f'--regid={gid}',
+                '--clear-groups',
+                '--',
+                'kill',
+                '-KILL',
+                '-1',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+        if subprocess.run(['pgrep', '-u', user], capture_output=True, check=False).returncode == 1:
+            return
+    raise RuntimeError(f'could not stop every process of the agent user {user}')
+
+
 def _chunks(paths: list[str], size: int = 500) -> list[list[str]]:
     return [paths[i : i + size] for i in range(0, len(paths), size)]
 
@@ -196,16 +263,19 @@ def linux_isolation(uid: int, gid: int, environment_file: Path, command: list[st
 def without_privileges(command: list[str], settings: Path) -> Generator[list[str]]:
     """Yield `command` started so nothing it runs can gain root, reach the Docker daemon, or change the job's files.
 
+    It refuses to start when the checkout's git config keeps a credential, which the agent could read.
+
     Passwordless `sudo` would let any command the agent runs read the runner's memory, where the job's
     GitHub token and secrets are; the Docker socket is as good as root; and a command running as the
     workflow user could rewrite a file a later step runs, such as this action's own scripts or the
     Python interpreter, while that step holds a token.
 
     On Linux with passwordless `sudo`, the agent runs as a user created for the run, with `no_new_privs`,
-    no supplementary groups and no capabilities. It can read and write the working directory and the
-    run's settings, and read what the workflow user's other files let anyone read. Once it is done, every
-    process it left behind is killed, and what it created in the working directory is handed back to the
-    workflow user, and the user is deleted. The steps after this one keep `sudo`.
+    no supplementary groups and no capabilities. It can read and write the working directory and the run's
+    settings, but not the checkout's `.git` directory or the tool cache, and read what the workflow user's
+    other files let anyone read. Once it is done, every process it left behind is killed (or the run fails,
+    leaving the user and its files as they are), what it created is handed back to the workflow user, and
+    the user is deleted. The steps after this one keep `sudo`.
 
     On Linux without `sudo`, there is no other user to switch to, so the agent only gets `no_new_privs`.
     On macOS, the workflow user loses `sudo` for the rest of the job instead: it leaves the `admin`
@@ -214,6 +284,11 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     if os.environ.get('PAX_DROP_SUDO', 'true').strip().lower() == 'false':
         yield command
         return
+    if keys := persisted_git_credentials(Path.cwd()):
+        raise ValueError(
+            f'the checkout keeps a git credential the agent could read ({", ".join(keys)}); '
+            'check out with `persist-credentials: false`'
+        )
     if sys.platform == 'darwin':
         if _can_sudo():
             user = pwd.getpwuid(os.getuid()).pw_name
@@ -239,9 +314,16 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     owner = f'{os.getuid()}:{os.getgid()}'
     # Each undo is registered as soon as what it undoes exists, so a setup that fails halfway still leaves
     # no user, ACL entry or file of the agent's behind.
+    # Set while the agent may still have something running: its files and user then stay as they are.
+    running: list[bool] = []
+
+    def unless_running(*command: str) -> None:
+        if not running:
+            _as_root(*command)
+
     with ExitStack() as cleanup:
         user, uid = _create_agent_user(gid)
-        cleanup.callback(_as_root, 'userdel', user)
+        cleanup.callback(unless_running, 'userdel', user)
 
         home = settings / 'home'
         home.mkdir()
@@ -250,7 +332,7 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         environment_file.chmod(0o600)
         _as_root('chown', '-R', '-P', '-h', f'{uid}:{gid}', str(settings))
         # `-P -h`: a link the agent planted is changed itself, never what it points at; `--from`: only its files.
-        cleanup.callback(_as_root, 'chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
+        cleanup.callback(unless_running, 'chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
 
         entry = f'u:{user}'
         passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
@@ -258,6 +340,11 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         cleanup.callback(_as_root, 'setfacl', '-x', entry, *passable)
         _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
         cleanup.callback(_as_root, 'setfacl', '-R', '-P', '-x', f'{entry},d:{entry}', str(workdir))
+        # Read-only: a hook or `core.fsmonitor` planted there would run in a later step that runs git.
+        # Removed with the working directory's entries when it is inside it, as it usually is.
+        git_dir = _git_dir(workdir)
+        if git_dir is not None and git_dir.is_relative_to(workdir.resolve()):
+            _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rX,d:{entry}:rX', str(git_dir))
 
         # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
         tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
@@ -267,7 +354,13 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
 
         # Undone first, as the last registered: whatever the agent left running could otherwise still
         # change the working directory after its files are handed back.
-        cleanup.callback(subprocess.run, ['sudo', '-n', 'pkill', '-KILL', '-u', user], stdin=subprocess.DEVNULL)
+        running.append(True)
+
+        def stop() -> None:
+            _stop_processes(user, uid, gid)
+            running.clear()
+
+        cleanup.callback(stop)
         yield linux_isolation(uid, gid, environment_file, command)
 
 
@@ -410,8 +503,8 @@ def _run(github_output: str | None, step_summary: str | None) -> int:
             with without_privileges(command, Path(settings)) as isolated:
                 # stderr goes straight to the job log, so Pax's own errors and notices read as it wrote them.
                 completed = subprocess.run(isolated, input=prompt, stdout=subprocess.PIPE, text=True, check=False)
-        except (ValueError, OSError, subprocess.CalledProcessError) as error:
-            print(f'error: could not start the agent without privileges: {error}', file=sys.stderr)
+        except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            print(f'error: could not run the agent without privileges: {error}', file=sys.stderr)
             return 2
     if completed.returncode != 0:
         print(f'error: pax exited with status {completed.returncode}', file=sys.stderr)

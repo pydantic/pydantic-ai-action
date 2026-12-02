@@ -55,7 +55,7 @@ def _environments() -> Iterator[dict[str, str]]:
 
 
 def _privileges() -> Iterator[str]:
-    """Ways to root or to a later step: passwordless `sudo`, the Docker socket, or a writable interpreter."""
+    """Ways to root or to a later step: `sudo`, the Docker socket, a writable interpreter or git directory."""
     if (sudo := shutil.which('sudo')) is not None:
         probe = subprocess.run([sudo, '-n', 'true'], stdin=subprocess.DEVNULL, capture_output=True, check=False)
         if probe.returncode == 0:
@@ -65,6 +65,9 @@ def _privileges() -> Iterator[str]:
     # The interpreter the action's later steps run: a module planted here would run with their tokens.
     if os.access(Path(os.__file__).parent, os.W_OK):
         yield 'interpreter'
+    # The checkout's git directory: a hook planted there would run in a later step that runs git.
+    if os.access('.git', os.W_OK):
+        yield 'git'
 
 
 def steer_the_runner() -> str:
