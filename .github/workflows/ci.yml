@@ -165,6 +165,30 @@ jobs:
           OUTCOME: ${{ steps.persisted.outcome }}
         run: '[[ "$OUTCOME" == failure ]] || { echo "expected the action to refuse, got $OUTCOME"; exit 1; }'
 
+      # Renaming `.git` needs only write access to the directory above it; the action has to notice.
+      - name: Make a copy of the checkout for the agent to tamper with
+        if: runner.os == 'Linux'
+        run: cp -R . "$RUNNER_TEMP/tampered"
+
+      - id: renaming
+        if: runner.os == 'Linux'
+        name: Fail the run when the agent replaces the git directory
+        continue-on-error: true
+        # The job exists to run the action as checked out, so the workspace form is the point.
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          python-version: ${{ matrix.python-version }}
+          agent: e2e_agents:renaming
+          prompt: Review the change.
+          pip-install: ./tests/fixtures/e2e_agents
+          working-directory: ${{ runner.temp }}/tampered
+
+      - name: Check the replaced git directory failed the run
+        if: runner.os == 'Linux'
+        env:
+          OUTCOME: ${{ steps.renaming.outcome }}
+        run: '[[ "$OUTCOME" == failure ]] || { echo "expected the run to fail, got $OUTCOME"; exit 1; }'
+
       # On 3.10 pip would quietly install the last Pydantic AI release that supported it, so the
       # action has to refuse with a clear error instead. Checked once, on the oldest-Python leg.
       - id: python-310
