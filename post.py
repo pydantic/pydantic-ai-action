@@ -85,7 +85,8 @@ _MARKDOWN_LINK = re.compile(r'\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\
 _REFERENCE_DEFINITION = re.compile(r'^( {0,3}\[[^\]]+\]:\s*)<?(\S+?)>?(\s.*)?$', re.MULTILINE)
 _BARE_URL = re.compile(r'<?\b(?:https?://|www\.)[^\s<>()]+>?', re.IGNORECASE)
 
-_GITHUB_HOSTS = ('github.com', 'githubusercontent.com', 'github.io')
+_GITHUB_HOSTS = ('github.com', 'githubusercontent.com')
+"""Not `github.io`: anyone can publish a Pages site there."""
 
 
 def secret_values(environment: dict[str, str]) -> list[str]:

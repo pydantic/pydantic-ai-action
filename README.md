@@ -75,7 +75,10 @@ What the action and Pax do on their side:
 - **Pax's settings last for one run.** They live in a temporary directory, so nothing carries over
   to a later job on a self-hosted runner.
 - **The provider credential stays reachable.** The agent needs it, so it is in Pax's environment,
-  and a command can read it there.
+  and a command can read it there. The runner doesn't limit the network, so a command can also send
+  it anywhere; keeping the key out of the agent's reach behind a proxy, or an egress allowlist, is not
+  implemented. Credentials in files, such as a Google service account JSON or `~/.aws`, are as
+  reachable as the environment, and the answer's redaction only knows the values of variables.
 - **Inputs reach the scripts through the environment**, never through `${{ }}` in a `run:` block,
   and the prompt reaches Pax on stdin.
 - **Python runs in isolated mode** while the action installs packages, so files in the checkout
@@ -180,13 +183,14 @@ jobs:
   two small steps outside the agent's process that post and edit the comment. A reply to a review
   comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
   and a failed run edits the comment into a note linking to the run.
-- **The answer is cleaned before it is posted.** Actions masks secrets in the log, not in a comment,
-  so the reply step replaces the value of every secret-looking variable it can see (`*KEY*`,
-  `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`), including the provider credential passed in
-  the step's `env:`, whether it appears whole, reversed, base64, hex or URL-encoded, or as a long
-  enough piece of it, along with well-known token formats. Images are removed, since GitHub fetches
-  them as the comment renders, and links to hosts other than GitHub's show their URL as code instead
-  of being clickable. The `result` output is not cleaned: treat it as above.
+- **The answer is cleaned before it is posted, which makes leaking a secret through it harder, not
+  impossible.** The reply step replaces the value of every secret-looking variable it can see
+  (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`), including the provider credential
+  passed in the step's `env:`, whether it appears whole, reversed, base64, hex or URL-encoded, or as a
+  long enough piece of it, along with well-known token formats. A model set on leaking one can still
+  encode it some other way. Images are removed, since GitHub fetches them as the comment renders, and
+  links to hosts other than GitHub's show their URL as code instead of being clickable. The answer
+  in the log and the job summary is redacted the same way; the `result` output is not.
 - The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
   head. The agent reads what is checked out and what the event says; it can't push or comment itself.
 

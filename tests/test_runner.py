@@ -242,6 +242,22 @@ def test_run_with_unwritable_step_summary(inputs: Path, monkeypatch: MonkeyPatch
     assert 'error: could not write `GITHUB_STEP_SUMMARY`' in capsys.readouterr().err
 
 
+def test_log_and_summary_are_redacted(inputs: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]):
+    """The answer in the log and the job summary has secrets redacted; `result` keeps what the model wrote."""
+    key = 'sk-leak-Zq81mXv0Lr4TfWb9Kc2Hn7Ys'
+    monkeypatch.setenv('LEAKED_API_KEY', key)
+    monkeypatch.setenv('PAX_AGENT', 'e2e_agents:leaking')
+    monkeypatch.setenv('PAX_PROMPT', 'Review the diff.')
+    monkeypatch.setenv('GITHUB_OUTPUT', str(inputs / 'output'))
+    monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(inputs / 'summary'))
+
+    assert runner.main() == 0
+
+    assert 'The key is [redacted].' in capsys.readouterr().out
+    assert (inputs / 'summary').read_text() == 'The key is [redacted].\n'
+    assert key in (inputs / 'output').read_text()
+
+
 def test_multiline_output_is_published_whole(inputs: Path, monkeypatch: MonkeyPatch):
     """A delimited value keeps a model's line breaks, which a `name=value` output would not."""
     runner._append_github_output(str(inputs / 'output'), 'first\nsecond')  # pyright: ignore[reportPrivateUsage]

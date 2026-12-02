@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mention
+import post
 
 _RUNNER_COMMAND_FILES = ('GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_OUTPUT', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY')
 """Files the runner reads back once the step ends: whatever is appended to them steers the steps after it."""
@@ -216,14 +217,19 @@ def _run(github_output: str | None, step_summary: str | None) -> int:
             print(f'error: could not write `GITHUB_OUTPUT`: {error}', file=sys.stderr)
             return 1
 
+    # The log and the job summary are public on a public repository, and Actions doesn't mask a secret
+    # reversed or encoded, so they get the same redaction as a mention-mode reply. `result` stays as the
+    # model wrote it, for the workflow to handle as untrusted text.
+    shown = post.redact(output, post.secret_values(dict(os.environ)))
+
     if step_summary:
         try:
-            _append_step_summary(step_summary, output)
+            _append_step_summary(step_summary, shown)
         except OSError as error:
             print(f'error: could not write `GITHUB_STEP_SUMMARY`: {error}', file=sys.stderr)
             return 1
 
-    print(output)
+    print(shown)
     return 0
 
 

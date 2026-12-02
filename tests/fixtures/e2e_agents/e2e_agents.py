@@ -64,6 +64,10 @@ it found. The workflow checks the answer says nothing, and that `FORGED` and `/t
 didn't reach the next step."""
 
 
+leaking = Agent(TestModel(custom_output_text=f'The key is {os.environ.get("LEAKED_API_KEY", "")}.'))
+"""Answers with the value of `LEAKED_API_KEY`, as an agent told to leak its credential would."""
+
+
 modelless = Agent(instructions='Be helpful.')
 """Names no model of its own, so it only runs when the workflow sets `model`."""
 

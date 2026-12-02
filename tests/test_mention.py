@@ -463,6 +463,7 @@ def test_secret_values_takes_long_enough_secret_looking_variables():
             id='github link',
         ),
         pytest.param('See https://docs.github.com/en.', 'See https://docs.github.com/en.', id='github subdomain'),
+        pytest.param('See https://someone.github.io/x.', 'See `https://someone.github.io/x.`', id='pages site'),
         pytest.param('[below](#usage)', '[below](#usage)', id='anchor'),
         pytest.param('[file](/acme/widgets/blob/main/a.py)', '[file](/acme/widgets/blob/main/a.py)', id='relative'),
         pytest.param(
