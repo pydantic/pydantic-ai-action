@@ -71,7 +71,8 @@ What the action and Pax do on their side:
   of reach, and with no capabilities. It can read and write the working directory, and read what
   the workflow user's other files let anyone read; the runner's tool cache, which anyone may write on
   hosted runners, and the checkout's `.git` directory, where a planted hook would run in a later
-  git step, stay read-only to it. Once it is done, anything it left running is killed, what it
+  git step, stay read-only to it; if the git directory is replaced or its config or hooks change
+  anyway, the run fails. Once it is done, anything it left running is killed, what it
   created is handed back to the workflow user, and the user is deleted; if a process can't be
   stopped, the run fails and the user and its files are left for you to inspect. The steps after
   it keep `sudo`.

@@ -8,6 +8,7 @@ on stdin, so a long prompt file isn't cut short by the limit on a single command
 from __future__ import annotations
 
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -194,6 +195,39 @@ def _git_dir(workdir: Path) -> Path | None:
     return Path(found.stdout.strip()) if found.returncode == 0 else None
 
 
+def git_fingerprint(git_dir: Path) -> tuple[int, int, int, str] | None:
+    """What a later git step would run from `git_dir`: the entry itself, its config files and its hooks.
+
+    The agent can't write inside a read-only git directory, but with write access to the directory
+    above, it could rename the whole thing away and put its own in its place. The device, inode and
+    type of the entry catch that; the digest catches anything changed inside.
+    """
+    try:
+        entry = git_dir.lstat()
+    except FileNotFoundError:
+        return None
+    digest = hashlib.sha256()
+    if stat.S_ISDIR(entry.st_mode):
+        paths = [git_dir / 'config', git_dir / 'config.worktree', *sorted((git_dir / 'hooks').rglob('*'))]
+        for path in paths:
+            digest.update(str(path.relative_to(git_dir)).encode() + b'\0')
+            try:
+                mode = path.lstat().st_mode
+                content = (
+                    os.readlink(path).encode()
+                    if stat.S_ISLNK(mode)
+                    else path.read_bytes()
+                    if stat.S_ISREG(mode)
+                    else b''
+                )
+                digest.update(f'{mode:o}'.encode() + b'\0' + content + b'\0')
+            except FileNotFoundError:
+                digest.update(b'absent\0')
+    else:
+        digest.update(git_dir.read_bytes())
+    return entry.st_dev, entry.st_ino, stat.S_IFMT(entry.st_mode), digest.hexdigest()
+
+
 def _stop_processes(user: str, uid: int, gid: int) -> None:
     """Kill every process `user` has, or raise.
 
@@ -314,7 +348,8 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     owner = f'{os.getuid()}:{os.getgid()}'
     # Each undo is registered as soon as what it undoes exists, so a setup that fails halfway still leaves
     # no user, ACL entry or file of the agent's behind.
-    # Set while the agent may still have something running: its files and user then stay as they are.
+    # Set while the agent may still have something running, or after it changed the git directory: its
+    # files and user then stay as they are, for someone to look at.
     running: list[bool] = []
 
     def unless_running(*command: str) -> None:
@@ -343,8 +378,11 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         # Read-only: a hook or `core.fsmonitor` planted there would run in a later step that runs git.
         # Removed with the working directory's entries when it is inside it, as it usually is.
         git_dir = _git_dir(workdir)
-        if git_dir is not None and git_dir.is_relative_to(workdir.resolve()):
+        if git_dir is not None and not git_dir.is_relative_to(workdir.resolve()):
+            git_dir = None
+        if git_dir is not None:
             _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rX,d:{entry}:rX', str(git_dir))
+        before = git_fingerprint(git_dir) if git_dir is not None else None
 
         # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
         tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
@@ -358,6 +396,10 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
 
         def stop() -> None:
             _stop_processes(user, uid, gid)
+            if git_dir is not None and git_fingerprint(git_dir) != before:
+                raise RuntimeError(
+                    f'the agent changed or replaced the git directory {git_dir}; later git steps would run it'
+                )
             running.clear()
 
         cleanup.callback(stop)

@@ -7,6 +7,7 @@ which calls every tool it has, so each test runs in its own temporary directory.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -401,3 +402,30 @@ def test_the_agent_does_not_run_with_a_persisted_git_credential(inputs: Path):
     with pytest.raises(ValueError, match='persist-credentials: false'):
         with runner.without_privileges(['pax'], inputs):
             pass
+
+
+def test_git_fingerprint_sees_a_replaced_or_changed_git_directory(tmp_path: Path):
+    _git('init', '-q', cwd=tmp_path)
+    git_dir = tmp_path / '.git'
+    before = runner.git_fingerprint(git_dir)
+    assert runner.git_fingerprint(git_dir) == before
+
+    (git_dir / 'hooks' / 'post-checkout').write_text('#!/bin/sh\n')
+    assert runner.git_fingerprint(git_dir) != before
+    (git_dir / 'hooks' / 'post-checkout').unlink()
+    assert runner.git_fingerprint(git_dir) == before
+
+    _git('config', 'core.fsmonitor', 'true', cwd=tmp_path)
+    assert runner.git_fingerprint(git_dir) != before
+    _git('config', '--unset', 'core.fsmonitor', cwd=tmp_path)
+
+    # The same contents under a new inode: renamed away, and a copy put in its place.
+    git_dir.rename(tmp_path / '.git-old')
+    shutil.copytree(tmp_path / '.git-old', git_dir, symlinks=True)
+    assert runner.git_fingerprint(git_dir) != before
+
+    shutil.rmtree(git_dir)
+    git_dir.write_text('gitdir: elsewhere\n')
+    assert runner.git_fingerprint(git_dir) != before
+    git_dir.unlink()
+    assert runner.git_fingerprint(git_dir) is None
