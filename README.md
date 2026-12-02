@@ -61,7 +61,15 @@ What the action and Pax do on their side:
   obeyed.
 - **The `result` output is delimited with a random token**, so an answer can't end it early or
   forge a second output.
-- **The runner's command files and tokens never reach the agent.** Pax is started without
+- **Nothing the agent runs can use `sudo`.** GitHub-hosted runners give the workflow user
+  passwordless `sudo`, and with it a command could read the runner's memory, where the job's
+  `GITHUB_TOKEN` and the secrets the job uses are. On Linux the action starts the agent with
+  `no_new_privs`, which stops `sudo` and every other setuid program for it and everything it
+  starts, with no supplementary groups, so the Docker socket is out of reach too, and with no
+  capabilities. The steps after it keep `sudo`. On macOS, which has no equivalent, the workflow
+  user loses `sudo` for the rest of the job. `drop-sudo: false` turns this off. On a self-hosted
+  runner, whatever else the workflow user can reach, the agent can too.
+- **The runner's command files and tokens are kept out of the agent's environment.** Pax is started without
   `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STATE`, the OIDC token request variables, or the cache and
   runtime tokens, so no command it runs can find them, not even in a process's starting
   environment under `/proc`, and none can plant a variable or a binary for later steps or mint an
@@ -123,7 +131,7 @@ jobs:
 ## Mention mode
 
 On an `issue_comment`, `pull_request_review_comment` or `issues` event, the action answers when someone
-mentions it, as `claude-code-action` does, but the agent never holds a GitHub write token. The action
+mentions it, as `claude-code-action` does, but the agent is never given a GitHub write token. The action
 posts a "working on it" comment, runs the agent, and edits that comment into the agent's answer.
 
 ```yaml
@@ -176,8 +184,9 @@ jobs:
   its description, and the comment with the trigger phrase kept. It sits in a section marked as
   user-provided content. `prompt` or `prompt-file`, if set, go before it as standing instructions;
   on other events they stay required.
-- **The agent has no write token.** `github-token`, `${{ github.token }}` by default, goes only to the
-  two small steps outside the agent's process that post and edit the comment. A reply to a review
+- **The agent is never given a write token.** `github-token`, `${{ github.token }}` by default, goes
+  only to the two small steps outside the agent's process that post and edit the comment, and with
+  `drop-sudo` on, as it is by default, nothing the agent runs can read it out of the runner's memory. A reply to a review
   comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
   and a failed run edits the comment into a note linking to the run.
 - The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
@@ -243,6 +252,7 @@ and `spec` extras. Any other provider is a `pip-install` away.
 | `working-directory` | `.` | The directory packages are installed from and the agent runs in. |
 | `trigger-phrase` | `@pax` | In mention mode, the text a comment or issue must contain for the action to answer it. |
 | `trusted-associations` | `OWNER MEMBER COLLABORATOR` | In mention mode, the author associations whose mentions are answered, separated by spaces. |
+| `drop-sudo` | `true` | Start the agent unable to use `sudo`, setuid programs or the Docker socket. On macOS, `sudo` stays gone for the rest of the job. See [Security](#security). |
 | `github-token` | `${{ github.token }}` | In mention mode, the token that posts and edits the reply comment. Only those two steps get it, never the agent. |
 
 ## Outputs

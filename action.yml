@@ -54,6 +54,10 @@ inputs:
     description: The author associations, separated by spaces, whose mentions the agent answers on those events.
     required: false
     default: OWNER MEMBER COLLABORATOR
+  drop-sudo:
+    description: Start the agent unable to use sudo, setuid programs or the Docker socket, any of which would let a command it runs read the runner's memory, where the job's GitHub token and secrets are. On macOS, sudo stays gone for the rest of the job. Set to false only for a fully trusted run.
+    required: false
+    default: 'true'
   github-token:
     description: The token that posts and edits the reply comment on mention events. Only the two steps that do that receive it, never the agent.
     required: false
@@ -138,6 +142,7 @@ runs:
         PAX_PROMPT_FILE: ${{ inputs.prompt-file }}
         PAX_TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
         PAX_TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
+        PAX_DROP_SUDO: ${{ inputs.drop-sudo }}
       # Started without the runner's command files and tokens, rather than only having the runner
       # drop them once it is running: a process's starting environment stays readable under
       # `/proc` to every command it runs, and `exec` leaves no shell above it still holding them.

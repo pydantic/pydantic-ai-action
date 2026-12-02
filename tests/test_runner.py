@@ -6,6 +6,7 @@ which calls every tool it has, so each test runs in its own temporary directory.
 """
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,6 +42,7 @@ INPUTS = (
     'PAX_PROMPT_FILE',
     'PAX_TRIGGER_PHRASE',
     'PAX_TRUSTED_ASSOCIATIONS',
+    'PAX_DROP_SUDO',
     'GITHUB_EVENT_NAME',
     'GITHUB_EVENT_PATH',
 )
@@ -61,6 +63,8 @@ def inputs(monkeypatch: MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / '.local' / 'share'))
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join(filter(None, (str(FIXTURE_AGENTS), os.environ.get('PYTHONPATH')))))
     monkeypatch.chdir(tmp_path)
+    # Never `sudo` on a developer's machine; a GitHub-hosted runner's is the end-to-end job's to check.
+    monkeypatch.setattr(runner, '_can_sudo', lambda: False)
     return tmp_path
 
 
@@ -297,3 +301,53 @@ def test_agent_cannot_see_runner_state(inputs: Path, monkeypatch: MonkeyPatch, c
     assert 'live: nothing' in capsys.readouterr().out
     assert (inputs / 'output').read_text().startswith('result<<EOF_')
     assert (inputs / 'summary').read_text()
+
+
+def test_drop_sudo_false_runs_the_command_as_is(inputs: Path, monkeypatch: MonkeyPatch):
+    monkeypatch.setenv('PAX_DROP_SUDO', 'false')
+    assert runner._without_privileges(['pax'], inputs / 'environment.json') == ['pax']
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='setpriv is Linux-only')
+def test_without_sudo_the_agent_still_gets_no_new_privs(inputs: Path):
+    command = runner._without_privileges(['pax'], inputs / 'environment.json')
+    assert command[1:] == ['--no-new-privs', '--', 'pax']
+    status = subprocess.run(
+        [*command[:-1], 'grep', 'NoNewPrivs', '/proc/self/status'], capture_output=True, text=True, check=True
+    )
+    assert status.stdout.split() == ['NoNewPrivs:', '1']
+
+
+def test_with_sudo_the_agent_gets_its_environment_back_without_root(inputs: Path, monkeypatch: MonkeyPatch):
+    """On Linux, `sudo` starts `setpriv` back as this user, and the saved environment is restored after it."""
+    monkeypatch.setattr(runner.sys, 'platform', 'linux')
+    monkeypatch.setattr(runner, '_can_sudo', lambda: True)
+    monkeypatch.setattr(runner.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    monkeypatch.setenv('PAX_TEST_SECRET', 'kept')
+    environment_file = inputs / 'environment.json'
+
+    command = runner._without_privileges(['pax', '-p', '-'], environment_file)
+
+    separator = command.index('--')
+    assert command[:3] == ['/usr/bin/sudo', '-n', '/usr/bin/setpriv']
+    assert {'--clear-groups', '--no-new-privs', f'--reuid={os.getuid()}'} <= set(command[3:separator])
+    assert command[-4:] == ['--', 'pax', '-p', '-']
+    assert environment_file.stat().st_mode & 0o777 == 0o600
+
+    # What runs once `setpriv` has dropped root: the restore step, here started directly.
+    restore = command[separator + 1 : -4]
+    shown = subprocess.run(
+        [*restore, '--', sys.executable, '-c', 'import os; print(os.environ["PAX_TEST_SECRET"])'],
+        env={'PATH': os.environ['PATH']},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert shown.stdout == 'kept\n'
+    assert not environment_file.exists()
+
+
+def test_drop_sudo_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
+    monkeypatch.setattr(runner.sys, 'platform', 'win32')
+    with pytest.raises(ValueError, match='supported on Linux and macOS'):
+        runner._without_privileges(['pax'], inputs / 'environment.json')

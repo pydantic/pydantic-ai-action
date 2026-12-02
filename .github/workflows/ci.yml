@@ -124,6 +124,11 @@ jobs:
           prompt: Review the change.
           pip-install: ./tests/fixtures/e2e_agents
 
+      # On Linux the agent loses sudo only for its own process tree: the steps after it keep it.
+      - name: Check later steps keep sudo on Linux
+        if: runner.os == 'Linux'
+        run: sudo -n true
+
       # On 3.10 pip would quietly install the last Pydantic AI release that supported it, so the
       # action has to refuse with a clear error instead. Checked once, on the oldest-Python leg.
       - id: python-310
@@ -158,7 +163,8 @@ jobs:
           # delimited output; the answer has to survive with both intact.
           expected=$'first line\n::error::forged\nEOF\nresult=forged'
           [[ "$FORGING" == "$expected" ]] || { echo 'forging: the answer did not come back whole'; status=1; }
-          # What the steering agent found in its environment and every ancestor's, which has to be nothing.
+          # What the steering agent found in its environment and every ancestor's, and whether it could
+          # use sudo or the Docker socket, which has to be nothing.
           [[ "$STEERING" == '{"steer_the_runner":"found: nothing"}' ]] || { echo "steering: the agent found runner state: $STEERING"; status=1; }
           # Appended to `GITHUB_ENV` and `GITHUB_PATH` by the steering agent if it could find them.
           [[ -z "${FORGED:-}" ]] || { echo 'steering: the agent planted an environment variable'; status=1; }

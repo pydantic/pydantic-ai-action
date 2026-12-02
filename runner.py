@@ -7,7 +7,10 @@ on stdin, so a long prompt file isn't cut short by the limit on a single command
 
 from __future__ import annotations
 
+import grp
+import json
 import os
+import pwd
 import secrets
 import shlex
 import shutil
@@ -65,6 +68,109 @@ def _pax_command(database: Path) -> list[str]:
     for plugin in plugins:
         command += ['-x', plugin]
     return command + shlex.split(os.environ.get('PAX_ARGS', ''))
+
+
+_MACOS_DROP_SUDO = r"""
+user="$1"
+if dseditgroup -o checkmember -m "$user" admin >/dev/null 2>&1; then
+  dseditgroup -o edit -d "$user" -t user admin
+fi
+for file in /etc/sudoers /etc/sudoers.d/*; do
+  [ -f "$file" ] && sed -i '' -E "/^[[:space:]]*$user[[:space:]]/d" "$file"
+done
+"""
+"""Run as root: take the user out of `admin` and drop the sudoers lines that name it."""
+
+
+def _can_sudo() -> bool:
+    """Whether this user can run a command as root without a password, as on GitHub-hosted runners."""
+    sudo = shutil.which('sudo')
+    if sudo is None:
+        return False
+    probe = subprocess.run([sudo, '-n', 'true'], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    return probe.returncode == 0
+
+
+def _unprivileged_gid() -> int:
+    """The group the agent runs under on Linux: not the user's own, which is `docker` on GitHub-hosted runners."""
+    for name in ('nogroup', 'nobody'):
+        try:
+            return grp.getgrnam(name).gr_gid
+        except KeyError:
+            continue
+    raise ValueError('`drop-sudo` needs a `nogroup` or `nobody` group to run the agent under')
+
+
+def _without_privileges(command: list[str], environment_file: Path) -> list[str]:
+    """`command`, started so that nothing it runs can gain root or reach the Docker daemon.
+
+    Passwordless `sudo` would let any command the agent runs read the runner's memory, where the
+    job's GitHub token and secrets are, and the Docker socket is as good as root.
+
+    On Linux, `sudo` starts `setpriv`, which goes back to this user, but with an unprivileged group,
+    no supplementary groups (so no `docker`), no capabilities and `no_new_privs`, which stops `sudo`
+    and every other setuid program for the agent and everything it starts. The steps after this one
+    keep `sudo`. `sudo` resets the environment, so the agent's comes back from `environment_file`.
+
+    On macOS, there is no `setpriv`, so the user loses `sudo` for the rest of the job: it leaves the
+    `admin` group, and its own sudoers lines go.
+    """
+    if os.environ.get('PAX_DROP_SUDO', 'true').strip().lower() == 'false':
+        return command
+    if sys.platform == 'linux':
+        setpriv = shutil.which('setpriv')
+        if setpriv is None:
+            raise ValueError('`drop-sudo` needs `setpriv`, from util-linux; install it or set `drop-sudo: false`')
+        if not _can_sudo():
+            # Nothing to drop but what a setuid program could hand out.
+            return [setpriv, '--no-new-privs', '--', *command]
+        sudo = shutil.which('sudo')
+        assert sudo is not None
+        environment_file.write_text(json.dumps(dict(os.environ)), encoding='utf-8')
+        environment_file.chmod(0o600)
+        restore = [
+            sys.executable,
+            '-I',
+            str(Path(__file__).resolve()),
+            '--exec-with-environment',
+            str(environment_file),
+        ]
+        # `sudo` drops `LD_LIBRARY_PATH`, which the interpreter can need before it reads the file.
+        if library_path := os.environ.get('LD_LIBRARY_PATH'):
+            restore = ['/usr/bin/env', f'LD_LIBRARY_PATH={library_path}', *restore]
+        drop = [
+            sudo,
+            '-n',
+            setpriv,
+            f'--reuid={os.getuid()}',
+            f'--regid={_unprivileged_gid()}',
+            '--clear-groups',
+            '--no-new-privs',
+            '--bounding-set=-all',
+            '--inh-caps=-all',
+            '--ambient-caps=-all',
+            '--',
+        ]
+        return [*drop, *restore, '--', *command]
+    if sys.platform == 'darwin':
+        if _can_sudo():
+            user = pwd.getpwuid(os.getuid()).pw_name
+            subprocess.run(
+                ['sudo', '-n', '/bin/sh', '-c', _MACOS_DROP_SUDO, 'sh', user], stdin=subprocess.DEVNULL, check=True
+            )
+            subprocess.run(['sudo', '-K'], stdin=subprocess.DEVNULL, check=False)
+            if _can_sudo():
+                raise ValueError('could not take `sudo` away from the agent; set `drop-sudo: false` to run it anyway')
+        return command
+    raise ValueError(f'`drop-sudo` is supported on Linux and macOS, not {sys.platform}; set `drop-sudo: false`')
+
+
+def _exec_with_environment(environment_file: str, command: list[str]) -> None:
+    """Replace this process with `command`, in the environment saved before `sudo` reset it."""
+    path = Path(environment_file)
+    environment: dict[str, str] = json.loads(path.read_text(encoding='utf-8'))
+    path.unlink()
+    os.execve(command[0], command, environment)
 
 
 def _answer(stdout: str) -> str:
@@ -165,6 +271,8 @@ def _workflow_commands_stopped() -> Generator[None]:
 
 def main() -> int:
     """Resolve the action's inputs, run Pax, and publish what it said."""
+    if sys.argv[1:2] == ['--exec-with-environment'] and sys.argv[3:4] == ['--']:
+        _exec_with_environment(sys.argv[2], sys.argv[4:])
     github_output, step_summary = _withhold_runner_state()
     with _workflow_commands_stopped():
         return _run(github_output, step_summary)
@@ -197,8 +305,10 @@ def _run(github_output: str | None, step_summary: str | None) -> int:
                     return 0
             else:
                 prompt = _read_prompt()
-            command = _pax_command(Path(settings) / 'settings.db')
-        except (ValueError, OSError, KeyError) as error:
+            command = _without_privileges(
+                _pax_command(Path(settings) / 'settings.db'), Path(settings) / 'environment.json'
+            )
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
             print(f'error: {error}', file=sys.stderr)
             return 2
 
