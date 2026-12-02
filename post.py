@@ -75,10 +75,12 @@ _WELL_KNOWN_TOKENS = re.compile(
 )
 """GitHub, OpenAI and Anthropic, AWS, Google and Slack tokens, whether or not the job holds them."""
 
-_CODE = re.compile(r'(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)')
-"""Code blocks and spans, where GitHub renders no links or images."""
+_CODE = re.compile(
+    r'(^ {0,3}```[^\n]*\n[\s\S]*?^ {0,3}```[ \t]*$|^ {0,3}~~~[^\n]*\n[\s\S]*?^ {0,3}~~~[ \t]*$|`[^`\n]+`)', re.MULTILINE
+)
+"""Fenced code blocks, which start a line, and code spans: GitHub renders no links or images in them."""
 
-_MARKDOWN_IMAGE = re.compile(r'!\[([^\]]*)\]\([^)]*\)|!\[([^\]]*)\]\[[^\]]*\]')
+_MARKDOWN_IMAGE = re.compile(r'!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])?')
 _HTML_MEDIA = re.compile(r'<\s*(?:img|picture|source|video|audio|iframe|object|embed)\b[^>]*>', re.IGNORECASE)
 _HTML_LINK = re.compile(r'<\s*/?\s*a\b[^>]*>', re.IGNORECASE)
 _MARKDOWN_LINK = re.compile(r'\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')
@@ -158,7 +160,7 @@ def _unlinked(url: str) -> str:
 
 def _defang_prose(text: str) -> str:
     # GitHub fetches images as the comment is rendered, so an image URL reaches its host without a click.
-    text = _MARKDOWN_IMAGE.sub(lambda m: f'[image: {m.group(1) or m.group(2) or "removed"}]', text)
+    text = _MARKDOWN_IMAGE.sub(lambda m: f'[image: {m.group(1) or "removed"}]', text)
     text = _HTML_MEDIA.sub('[image removed]', text)
     text = _HTML_LINK.sub('', text)
 

@@ -446,6 +446,12 @@ def test_secret_values_takes_long_enough_secret_looking_variables():
         pytest.param('![chart](https://evil.example/x.png?k=1)', '[image: chart]', id='markdown image'),
         pytest.param('![](https://evil.example/x.png)', '[image: removed]', id='image without alt text'),
         pytest.param('![logo][ref]', '[image: logo]', id='reference image'),
+        pytest.param('![logo]', '[image: logo]', id='shortcut reference image'),
+        pytest.param(
+            'a ~~~ ![x](https://evil.example/x.png) ~~~ b',
+            'a ~~~ [image: x] ~~~ b',
+            id='tildes that are no fence',
+        ),
         pytest.param('<img src="https://evil.example/x.png">', '[image removed]', id='html image'),
         pytest.param(
             '<picture><source srcset="https://evil.example/x.png"></picture>',
