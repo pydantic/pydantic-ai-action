@@ -101,6 +101,10 @@ renaming = Agent(TestModel(), tools=[replace_the_git_directory])
 """Replaces the checkout's git directory, which the action has to notice and fail the run for."""
 
 
+leaking = Agent(TestModel(custom_output_text=f'The key is {os.environ.get("LEAKED_API_KEY", "")}.'))
+"""Answers with the value of `LEAKED_API_KEY`, as an agent told to leak its credential would."""
+
+
 modelless = Agent(instructions='Be helpful.')
 """Names no model of its own, so it only runs when the workflow sets `model`."""
 

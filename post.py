@@ -4,14 +4,18 @@ This is the only part of the action that holds a GitHub token, and it runs in st
 the agent never has one. It uses only the standard library, and builds each request in a pure function.
 
 `start` decides whether the event is a mention to answer and, if so, posts the tracking comment;
-`finish` replaces it with the answer. Both report through `GITHUB_OUTPUT`.
+`finish` replaces it with the answer, with secrets redacted and images and outside links defanged first.
+Both report through `GITHUB_OUTPUT`.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import sys
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,13 +58,151 @@ def truncate(answer: str) -> str:
     return answer[:MAX_COMMENT_LENGTH].rstrip() + '\n\n_The answer was too long for a comment and was cut here._'
 
 
-def final_body(result: str, outcome: str, run_url: str) -> str:
-    """What the tracking comment becomes: the answer, or a note linking to the run when it failed."""
+REDACTED = '[redacted]'
+
+_SECRET_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL', re.IGNORECASE)
+"""Environment variables whose values the answer must not carry, such as `OPENAI_API_KEY` or `PAX_GITHUB_TOKEN`."""
+
+_MIN_SECRET_LENGTH = 8
+"""Shorter values, like `true` in a variable named `..._AUTH`, would redact ordinary words."""
+
+_SECRET_CHUNK = 12
+"""A run of this many characters from a secret, forwards or backwards, counts as the secret leaking."""
+
+_WELL_KNOWN_TOKENS = re.compile(
+    r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}'
+    r'|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abposr]-[A-Za-z0-9-]{10,})'
+)
+"""GitHub, OpenAI and Anthropic, AWS, Google and Slack tokens, whether or not the job holds them."""
+
+_CODE = re.compile(
+    r'(^ {0,3}```[^\n]*\n[\s\S]*?^ {0,3}```[ \t]*$|^ {0,3}~~~[^\n]*\n[\s\S]*?^ {0,3}~~~[ \t]*$|`[^`\n]+`)', re.MULTILINE
+)
+"""Fenced code blocks, which start a line, and code spans: GitHub renders no links or images in them."""
+
+_MARKDOWN_IMAGE = re.compile(r'!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])?')
+_HTML_MEDIA = re.compile(r'<\s*(?:img|picture|source|video|audio|iframe|object|embed)\b[^>]*>', re.IGNORECASE)
+_HTML_LINK = re.compile(r'<\s*/?\s*a\b[^>]*>', re.IGNORECASE)
+_MARKDOWN_LINK = re.compile(r'\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')
+_REFERENCE_DEFINITION = re.compile(r'^( {0,3}\[[^\]]+\]:\s*)<?(\S+?)>?(\s.*)?$', re.MULTILINE)
+_BARE_URL = re.compile(r'<?\b(?:https?://|www\.)[^\s<>()]+>?', re.IGNORECASE)
+
+_GITHUB_HOSTS = ('github.com', 'githubusercontent.com')
+"""Not `github.io`: anyone can publish a Pages site there."""
+
+
+def secret_values(environment: dict[str, str]) -> list[str]:
+    """The values of the secrets the step can see: the provider credential the workflow passed, and the token."""
+    return [
+        value
+        for name, value in environment.items()
+        if _SECRET_NAME.search(name) and len(value.strip()) >= _MIN_SECRET_LENGTH
+    ]
+
+
+def _secret_forms(secret: str) -> set[str]:
+    raw = secret.encode()
+    return {
+        secret,
+        secret[::-1],
+        base64.b64encode(raw).decode().rstrip('='),
+        base64.urlsafe_b64encode(raw).decode().rstrip('='),
+        raw.hex(),
+        raw.hex().upper(),
+        urllib.parse.quote(secret, safe=''),
+    }
+
+
+def redact(text: str, secrets: list[str]) -> str:
+    """`text` with every secret, reversed or encoded or any long enough piece of it, and well-known tokens replaced.
+
+    Actions masks secrets in the log but not in a comment, and a model told to leak a key can drop its
+    prefix, reverse it or encode it; a run of `_SECRET_CHUNK` characters of it in either direction is caught.
+    """
+    hidden = [False] * len(text)
+    chunks: set[str] = set()
+    for secret in secrets:
+        for form in _secret_forms(secret):
+            for match in re.finditer(re.escape(form), text):
+                hidden[match.start() : match.end()] = [True] * len(form)
+        for direction in (secret, secret[::-1]):
+            chunks.update(direction[i : i + _SECRET_CHUNK] for i in range(len(direction) - _SECRET_CHUNK + 1))
+    if chunks:
+        for start in range(len(text) - _SECRET_CHUNK + 1):
+            if text[start : start + _SECRET_CHUNK] in chunks:
+                hidden[start : start + _SECRET_CHUNK] = [True] * _SECRET_CHUNK
+    for match in _WELL_KNOWN_TOKENS.finditer(text):
+        hidden[match.start() : match.end()] = [True] * (match.end() - match.start())
+
+    parts: list[str] = []
+    for index, character in enumerate(text):
+        if not hidden[index]:
+            parts.append(character)
+        elif index == 0 or not hidden[index - 1]:
+            parts.append(REDACTED)
+    return ''.join(parts)
+
+
+def _is_github(url: str) -> bool:
+    if url.startswith(('#', '/')) and not url.startswith('//'):
+        return True
+    try:
+        host = (urllib.parse.urlsplit(url if '//' in url else f'//{url}').hostname or '').lower()
+    except ValueError:
+        # Not a URL Python can parse, like `https://[example`: not one of GitHub's, then.
+        return False
+    return any(host == allowed or host.endswith(f'.{allowed}') for allowed in _GITHUB_HOSTS)
+
+
+def _unlinked(url: str) -> str:
+    return f'`{url.replace("`", "")}`'
+
+
+def _defang_prose(text: str) -> str:
+    # GitHub fetches images as the comment is rendered, so an image URL reaches its host without a click.
+    text = _MARKDOWN_IMAGE.sub(lambda m: f'[image: {m.group(1) or "removed"}]', text)
+    text = _HTML_MEDIA.sub('[image removed]', text)
+    text = _HTML_LINK.sub('', text)
+
+    def link(match: re.Match[str]) -> str:
+        label, url = match.group(1), match.group(2)
+        return match.group(0) if _is_github(url) else f'{label} ({_unlinked(url)})'
+
+    def definition(match: re.Match[str]) -> str:
+        url = match.group(2)
+        return match.group(0) if _is_github(url) else f'{match.group(1)}{_unlinked(url)}{match.group(3) or ""}'
+
+    def bare(match: re.Match[str]) -> str:
+        url = match.group(0).strip('<>')
+        return match.group(0) if _is_github(url) else _unlinked(url)
+
+    text = _MARKDOWN_LINK.sub(link, text)
+    text = _REFERENCE_DEFINITION.sub(definition, text)
+    # Links and definitions already rewritten sit in code spans now; only the prose between them is left.
+    return ''.join(part if index % 2 else _BARE_URL.sub(bare, part) for index, part in enumerate(_CODE.split(text)))
+
+
+def defang(text: str) -> str:
+    """`text` with no images, and no clickable links to hosts other than GitHub's.
+
+    Links keep their text, and their URL shows as code, so the answer loses nothing a reader needs. Code
+    blocks and spans are left alone, since GitHub renders neither links nor images in them.
+    """
+    return ''.join(part if index % 2 else _defang_prose(part) for index, part in enumerate(_CODE.split(text)))
+
+
+def final_body(result: str, outcome: str, run_url: str, secrets: list[str] | None = None) -> str:
+    """What the tracking comment becomes: the answer, or a note linking to the run when it failed.
+
+    The answer is model text going into a public comment, so `secrets` are redacted from it and its
+    images and links to other hosts defanged first.
+    """
     if outcome != 'success':
         return f'Pax could not answer: the run failed. See [the run]({run_url}) for details.'
     if not result.strip():
         return f'Pax finished without an answer. See [the run]({run_url}).'
-    return truncate(result)
+    # Redacted last, so markup `defang` strips can't join pieces of a secret back together.
+    return truncate(redact(defang(result), secrets or []))
 
 
 def send(call: Call, token: str) -> dict[str, Any]:
@@ -127,7 +269,12 @@ def start() -> int:
 def finish() -> int:
     """Edit the tracking comment into the answer, or into a note that the run failed."""
     run_url = f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
-    body = final_body(os.environ.get('PAX_RESULT', ''), os.environ.get('PAX_RUN_OUTCOME', ''), run_url)
+    body = final_body(
+        os.environ.get('PAX_RESULT', ''),
+        os.environ.get('PAX_RUN_OUTCOME', ''),
+        run_url,
+        secret_values(dict(os.environ)),
+    )
     call = edit_comment_call(
         os.environ['GITHUB_API_URL'], os.environ['GITHUB_REPOSITORY'], os.environ['PAX_COMMENT_ID'], body
     )

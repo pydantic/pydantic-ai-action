@@ -14,8 +14,8 @@ through it. Pax gets one prompt, runs headless, and gives you back what it said 
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-The action has no `v1` yet: its inputs may still change until it ships together with Pax 1.0. Pin it
-to a full commit SHA.
+The action is at version 0, like Pax: an input may still change between `v0.x` releases, and `v1`
+ships together with Pax 1.0. Pin it to a full commit SHA.
 
 [GitHub Actions](https://pydantic.dev/docs/ai/integrations/github-actions/) in the Pydantic AI docs
 covers when to use this action and when to use
@@ -95,7 +95,10 @@ What the action and Pax do on their side:
 - **Pax's settings last for one run.** They live in a temporary directory, so nothing carries over
   to a later job on a self-hosted runner.
 - **The provider credential stays reachable.** The agent needs it, so it is in Pax's environment,
-  and a command can read it there.
+  and a command can read it there. The runner doesn't limit the network, so a command can also send
+  it anywhere; keeping the key out of the agent's reach behind a proxy, or an egress allowlist, is not
+  implemented. Credentials in files, such as a Google service account JSON or `~/.aws`, are as
+  reachable as the environment, and the answer's redaction only knows the values of variables.
 - **Inputs reach the scripts through the environment**, never through `${{ }}` in a `run:` block,
   and the prompt reaches Pax on stdin.
 - **Python runs in isolated mode** while the action installs packages, so files in the checkout
@@ -202,6 +205,16 @@ jobs:
   on macOS it can change them, as described under [Security](#security). A reply to a review
   comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
   and a failed run edits the comment into a note linking to the run.
+- **The answer is cleaned before it is posted, which makes leaking a secret through it harder, not
+  impossible.** The reply step replaces the value of every secret-looking variable it can see
+  (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`), including the provider credential
+  passed in the step's `env:`, whether it appears whole, reversed, base64, hex or URL-encoded, or as a
+  long enough piece of it, along with well-known token formats. A model set on leaking one can still
+  encode it some other way. Images are removed, since GitHub fetches them as the comment renders, and
+  links to hosts other than GitHub's show their URL as code instead of being clickable. The answer
+  in the log and the job summary is redacted the same way; the `result` output is not. A re-run with
+  step debug logging prints outputs, and passing `result` on as a job output masks only a secret's
+  exact value, so a transformed one survives both.
 - The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
   head. The agent reads what is checked out and what the event says; it can't push or comment itself.
 
