@@ -84,8 +84,10 @@ done
 """
 """Run as root: take the user out of `admin` and drop the sudoers lines that name it."""
 
-AGENT_USER = 'pax-agent'
-"""The user the agent runs as on Linux: not the workflow user, so it can't change the files later steps run."""
+AGENT_USER_PREFIX = 'pax-agent-'
+"""The agent runs as a user of its own on Linux, created for the run and deleted after it: not the
+workflow user, so it can't change the files later steps run, and not shared with another job's run on
+the same machine, so cleaning up after one never touches the other."""
 
 _RESTORE_ENVIRONMENT = """
 import json, os, sys
@@ -121,14 +123,11 @@ def _as_root(*command: str) -> None:
     subprocess.run(['sudo', '-n', *command], stdin=subprocess.DEVNULL, check=True)
 
 
-def _agent_uid(gid: int) -> int:
-    """The agent user's uid, creating the user, with no home and no login shell, the first time."""
-    try:
-        return pwd.getpwnam(AGENT_USER).pw_uid
-    except KeyError:
-        pass
-    _as_root('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', '--gid', str(gid), AGENT_USER)
-    return pwd.getpwnam(AGENT_USER).pw_uid
+def _create_agent_user(gid: int) -> tuple[str, int]:
+    """A new user for this run, with no home and no login shell: its name and uid."""
+    name = f'{AGENT_USER_PREFIX}{secrets.token_hex(4)}'
+    _as_root('useradd', '--system', '--no-create-home', '--shell', '/usr/sbin/nologin', '--gid', str(gid), name)
+    return name, pwd.getpwnam(name).pw_uid
 
 
 def _ancestors(*paths: Path) -> list[Path]:
@@ -161,10 +160,10 @@ def _chunks(paths: list[str], size: int = 500) -> list[list[str]]:
     return [paths[i : i + size] for i in range(0, len(paths), size)]
 
 
-def agent_environment(environment: dict[str, str], home: Path) -> dict[str, str]:
+def agent_environment(environment: dict[str, str], user: str, home: Path) -> dict[str, str]:
     """The agent's environment as the agent user: its own home, and none of the workflow user's directories."""
     isolated = {name: value for name, value in environment.items() if not name.startswith('XDG_')}
-    return {**isolated, 'HOME': str(home), 'USER': AGENT_USER, 'LOGNAME': AGENT_USER}
+    return {**isolated, 'HOME': str(home), 'USER': user, 'LOGNAME': user}
 
 
 def linux_isolation(uid: int, gid: int, environment_file: Path, command: list[str]) -> list[str]:
@@ -202,11 +201,11 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     workflow user could rewrite a file a later step runs, such as this action's own scripts or the
     Python interpreter, while that step holds a token.
 
-    On Linux with passwordless `sudo`, the agent runs as its own user, `pax-agent`, with `no_new_privs`,
+    On Linux with passwordless `sudo`, the agent runs as a user created for the run, with `no_new_privs`,
     no supplementary groups and no capabilities. It can read and write the working directory and the
     run's settings, and read what the workflow user's other files let anyone read. Once it is done, every
     process it left behind is killed, and what it created in the working directory is handed back to the
-    workflow user. The steps after this one keep `sudo`.
+    workflow user, and the user is deleted. The steps after this one keep `sudo`.
 
     On Linux without `sudo`, there is no other user to switch to, so the agent only gets `no_new_privs`.
     On macOS, the workflow user loses `sudo` for the rest of the job instead: it leaves the `admin`
@@ -236,15 +235,15 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         raise ValueError('`drop-sudo` needs `setfacl`, from the acl package; install it or set `drop-sudo: false`')
 
     gid = _unprivileged_gid()
-    uid = _agent_uid(gid)
+    user, uid = _create_agent_user(gid)
     workdir = Path.cwd()
     home = settings / 'home'
     home.mkdir()
     environment_file = settings / 'environment.json'
-    environment_file.write_text(json.dumps(agent_environment(dict(os.environ), home)), encoding='utf-8')
+    environment_file.write_text(json.dumps(agent_environment(dict(os.environ), user, home)), encoding='utf-8')
     environment_file.chmod(0o600)
     _as_root('chown', '-R', '-P', '-h', f'{uid}:{gid}', str(settings))
-    entry = f'u:{AGENT_USER}'
+    entry = f'u:{user}'
     passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
     _as_root('setfacl', '-m', f'{entry}:x', *passable)
     _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
@@ -257,7 +256,7 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         yield linux_isolation(uid, gid, environment_file, command)
     finally:
         # Whatever the agent left running could still change the working directory after this step.
-        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', AGENT_USER], stdin=subprocess.DEVNULL, check=False)
+        subprocess.run(['sudo', '-n', 'pkill', '-KILL', '-u', user], stdin=subprocess.DEVNULL, check=False)
         owner = f'{os.getuid()}:{os.getgid()}'
         # `-P -h`: a link the agent planted is changed itself, never what it points at; `--from`: only its files.
         _as_root('chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
@@ -265,6 +264,7 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         _as_root('setfacl', '-x', entry, *passable)
         for chunk in _chunks(guarded):
             _as_root('setfacl', '-x', entry, *chunk)
+        _as_root('userdel', user)
 
 
 def _answer(stdout: str) -> str:

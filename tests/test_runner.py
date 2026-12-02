@@ -344,10 +344,10 @@ def test_the_agent_user_starts_under_setpriv_and_gets_its_environment_back(input
 
 def test_the_agent_user_gets_its_own_home(inputs: Path):
     environment = {'HOME': '/home/runner', 'XDG_CONFIG_HOME': '/home/runner/.config', 'OPENAI_API_KEY': 'sk-x'}
-    assert runner.agent_environment(environment, inputs / 'home') == {
+    assert runner.agent_environment(environment, 'pax-agent-1a2b3c4d', inputs / 'home') == {
         'HOME': str(inputs / 'home'),
-        'USER': 'pax-agent',
-        'LOGNAME': 'pax-agent',
+        'USER': 'pax-agent-1a2b3c4d',
+        'LOGNAME': 'pax-agent-1a2b3c4d',
         'OPENAI_API_KEY': 'sk-x',
     }
 
