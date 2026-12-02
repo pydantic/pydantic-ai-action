@@ -143,7 +143,11 @@ def redact(text: str, secrets: list[str]) -> str:
 def _is_github(url: str) -> bool:
     if url.startswith(('#', '/')) and not url.startswith('//'):
         return True
-    host = (urllib.parse.urlsplit(url if '//' in url else f'//{url}').hostname or '').lower()
+    try:
+        host = (urllib.parse.urlsplit(url if '//' in url else f'//{url}').hostname or '').lower()
+    except ValueError:
+        # Not a URL Python can parse, like `https://[example`: not one of GitHub's, then.
+        return False
     return any(host == allowed or host.endswith(f'.{allowed}') for allowed in _GITHUB_HOSTS)
 
 
@@ -194,7 +198,8 @@ def final_body(result: str, outcome: str, run_url: str, secrets: list[str] | Non
         return f'Pax could not answer: the run failed. See [the run]({run_url}) for details.'
     if not result.strip():
         return f'Pax finished without an answer. See [the run]({run_url}).'
-    return truncate(defang(redact(result, secrets or [])))
+    # Redacted last, so markup `defang` strips can't join pieces of a secret back together.
+    return truncate(redact(defang(result), secrets or []))
 
 
 def send(call: Call, token: str) -> dict[str, Any]:

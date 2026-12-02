@@ -468,6 +468,7 @@ def test_secret_values_takes_long_enough_secret_looking_variables():
         pytest.param(
             'Not https://github.com.evil.example/x', 'Not `https://github.com.evil.example/x`', id='lookalike host'
         ),
+        pytest.param('See https://[example now.', 'See `https://[example` now.', id='unparsable url'),
         pytest.param('`![x](https://evil.example/x.png)`', '`![x](https://evil.example/x.png)`', id='code span'),
         pytest.param(
             '```\n![x](https://evil.example/x.png)\nhttps://evil.example\n```',
@@ -484,6 +485,13 @@ def test_final_body_redacts_and_defangs():
     url = 'https://github.com/acme/widgets/actions/runs/99'
     answer = f'![x](https://evil.example/{KEY}.png) and {KEY}'
     assert post.final_body(answer, 'success', url, [KEY]) == '[image: x] and [redacted]'
+
+
+def test_final_body_redacts_a_secret_split_by_markup():
+    """Pieces too short to redact alone become the whole key once `defang` strips the tag between them."""
+    url = 'https://github.com/acme/widgets/actions/runs/99'
+    answer = '<a>'.join(KEY[i : i + 8] for i in range(0, len(KEY), 8))
+    assert post.final_body(answer, 'success', url, [KEY]) == '[redacted]'
 
 
 def test_usage(capsys: CaptureFixture[str]):
