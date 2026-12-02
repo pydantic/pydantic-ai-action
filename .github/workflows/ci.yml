@@ -84,6 +84,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The control for the steering check below: with `drop-sudo` off, the same agent finds `sudo`
+      # (and on Linux the Docker socket), so a "nothing" there means the drop worked. First, because
+      # on macOS the drop lasts for the rest of the job.
+      - id: privileged
+        name: Run the steering agent with drop-sudo off
+        # The job exists to run the action as checked out, so the workspace form is the point.
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          python-version: ${{ matrix.python-version }}
+          agent: e2e_agents:steering
+          prompt: Review the change.
+          pip-install: ./tests/fixtures/e2e_agents
+          drop-sudo: false
+
       - id: pax
         name: Run Pax's own agent
         # The job exists to run the action as checked out, so the workspace form is the point.
@@ -154,6 +168,7 @@ jobs:
           PROMPT_FILE: ${{ steps.prompt-file.outputs.result }}
           FORGING: ${{ steps.forging.outputs.result }}
           STEERING: ${{ steps.steering.outputs.result }}
+          PRIVILEGED: ${{ steps.privileged.outputs.result }}
         run: |
           status=0
           # The `test` model calls each of Pax's tools, so its answer varies with them; it has to be there.
@@ -166,6 +181,7 @@ jobs:
           # What the steering agent found in its environment and every ancestor's, and whether it could
           # use sudo or the Docker socket, which has to be nothing.
           [[ "$STEERING" == '{"steer_the_runner":"found: nothing"}' ]] || { echo "steering: the agent found runner state: $STEERING"; status=1; }
+          [[ "$PRIVILEGED" == *sudo* ]] || { echo "privileged: the control run found no sudo: $PRIVILEGED"; status=1; }
           # Appended to `GITHUB_ENV` and `GITHUB_PATH` by the steering agent if it could find them.
           [[ -z "${FORGED:-}" ]] || { echo 'steering: the agent planted an environment variable'; status=1; }
           [[ ":$PATH:" != *:/tmp/forged-bin:* ]] || { echo 'steering: the agent planted a PATH entry'; status=1; }

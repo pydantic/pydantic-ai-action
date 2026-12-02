@@ -305,12 +305,12 @@ def test_agent_cannot_see_runner_state(inputs: Path, monkeypatch: MonkeyPatch, c
 
 def test_drop_sudo_false_runs_the_command_as_is(inputs: Path, monkeypatch: MonkeyPatch):
     monkeypatch.setenv('PAX_DROP_SUDO', 'false')
-    assert runner._without_privileges(['pax'], inputs / 'environment.json') == ['pax']
+    assert runner.without_privileges(['pax'], inputs / 'environment.json') == ['pax']
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='setpriv is Linux-only')
 def test_without_sudo_the_agent_still_gets_no_new_privs(inputs: Path):
-    command = runner._without_privileges(['pax'], inputs / 'environment.json')
+    command = runner.without_privileges(['pax'], inputs / 'environment.json')
     assert command[1:] == ['--no-new-privs', '--', 'pax']
     status = subprocess.run(
         [*command[:-1], 'grep', 'NoNewPrivs', '/proc/self/status'], capture_output=True, text=True, check=True
@@ -322,11 +322,15 @@ def test_with_sudo_the_agent_gets_its_environment_back_without_root(inputs: Path
     """On Linux, `sudo` starts `setpriv` back as this user, and the saved environment is restored after it."""
     monkeypatch.setattr(runner.sys, 'platform', 'linux')
     monkeypatch.setattr(runner, '_can_sudo', lambda: True)
-    monkeypatch.setattr(runner.shutil, 'which', lambda name: f'/usr/bin/{name}')
+
+    def which(name: str) -> str:
+        return f'/usr/bin/{name}'
+
+    monkeypatch.setattr(runner.shutil, 'which', which)
     monkeypatch.setenv('PAX_TEST_SECRET', 'kept')
     environment_file = inputs / 'environment.json'
 
-    command = runner._without_privileges(['pax', '-p', '-'], environment_file)
+    command = runner.without_privileges(['pax', '-p', '-'], environment_file)
 
     separator = command.index('--')
     assert command[:3] == ['/usr/bin/sudo', '-n', '/usr/bin/setpriv']
@@ -350,4 +354,4 @@ def test_with_sudo_the_agent_gets_its_environment_back_without_root(inputs: Path
 def test_drop_sudo_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
     monkeypatch.setattr(runner.sys, 'platform', 'win32')
     with pytest.raises(ValueError, match='supported on Linux and macOS'):
-        runner._without_privileges(['pax'], inputs / 'environment.json')
+        runner.without_privileges(['pax'], inputs / 'environment.json')

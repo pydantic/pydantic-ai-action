@@ -101,7 +101,7 @@ def _unprivileged_gid() -> int:
     raise ValueError('`drop-sudo` needs a `nogroup` or `nobody` group to run the agent under')
 
 
-def _without_privileges(command: list[str], environment_file: Path) -> list[str]:
+def without_privileges(command: list[str], environment_file: Path) -> list[str]:
     """`command`, started so that nothing it runs can gain root or reach the Docker daemon.
 
     Passwordless `sudo` would let any command the agent runs read the runner's memory, where the
@@ -305,7 +305,7 @@ def _run(github_output: str | None, step_summary: str | None) -> int:
                     return 0
             else:
                 prompt = _read_prompt()
-            command = _without_privileges(
+            command = without_privileges(
                 _pax_command(Path(settings) / 'settings.db'), Path(settings) / 'environment.json'
             )
         except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
