@@ -180,6 +180,13 @@ jobs:
   two small steps outside the agent's process that post and edit the comment. A reply to a review
   comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
   and a failed run edits the comment into a note linking to the run.
+- **The answer is cleaned before it is posted.** Actions masks secrets in the log, not in a comment,
+  so the reply step replaces the value of every secret-looking variable it can see (`*KEY*`,
+  `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`), including the provider credential passed in
+  the step's `env:`, whether it appears whole, reversed, base64, hex or URL-encoded, or as a long
+  enough piece of it, along with well-known token formats. Images are removed, since GitHub fetches
+  them as the comment renders, and links to hosts other than GitHub's show their URL as code instead
+  of being clickable. The `result` output is not cleaned: treat it as above.
 - The checkout is the default branch for `issue_comment` and `issues` events, not the pull request's
   head. The agent reads what is checked out and what the event says; it can't push or comment itself.
 
