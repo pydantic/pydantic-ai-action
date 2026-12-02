@@ -357,3 +357,15 @@ def test_drop_sudo_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
     with pytest.raises(ValueError, match='supported on Linux and macOS'):
         with runner.without_privileges(['pax'], inputs):
             pass
+
+
+def test_world_writable_finds_what_anyone_may_write_without_following_links(tmp_path: Path):
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    shared.chmod(0o777)
+    (shared / 'module.py').write_text('')
+    (shared / 'module.py').chmod(0o666)
+    (tmp_path / 'private').mkdir()
+    (tmp_path / 'link').symlink_to(shared)
+
+    assert sorted(runner.world_writable(tmp_path)) == [str(shared), str(shared / 'module.py')]

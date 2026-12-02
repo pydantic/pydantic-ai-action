@@ -68,7 +68,8 @@ What the action and Pax do on their side:
   the action creates a `pax-agent` user and starts the agent as it, with `no_new_privs`, which stops
   `sudo` and every other setuid program, with no supplementary groups, so the Docker socket is out
   of reach, and with no capabilities. It can read and write the working directory, and read what
-  the workflow user's other files let anyone read. Once it is done, anything it left running is
+  the workflow user's other files let anyone read; the runner's tool cache, which anyone may write on
+  hosted runners, stays read-only to it. Once it is done, anything it left running is
   killed and what it created is handed back to the workflow user. The steps after it keep `sudo`.
   Without passwordless `sudo`, there is no other user to switch to, and the agent only gets
   `no_new_privs`. `drop-sudo: false` turns all of this off.

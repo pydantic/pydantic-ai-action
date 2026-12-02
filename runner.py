@@ -14,6 +14,7 @@ import pwd
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,31 @@ def _ancestors(*paths: Path) -> list[Path]:
     return sorted({parent for path in paths for parent in path.resolve().parents})
 
 
+def world_writable(*roots: Path) -> list[str]:
+    """Every directory and file under `roots` that anyone may write, not following links.
+
+    The hosted runners' tool cache, where `setup-python` puts the interpreter later steps run, is one.
+    """
+    found: dict[str, None] = {}
+    for root in roots:
+        for directory, subdirectories, files in os.walk(root):
+            for name in (*subdirectories, *files):
+                path = os.path.join(directory, name)
+                try:
+                    mode = os.lstat(path).st_mode
+                except OSError:
+                    continue
+                if not stat.S_ISLNK(mode) and mode & stat.S_IWOTH:
+                    found[path] = None
+            if os.lstat(directory).st_mode & stat.S_IWOTH:
+                found[directory] = None
+    return list(found)
+
+
+def _chunks(paths: list[str], size: int = 500) -> list[list[str]]:
+    return [paths[i : i + size] for i in range(0, len(paths), size)]
+
+
 def agent_environment(environment: dict[str, str], home: Path) -> dict[str, str]:
     """The agent's environment as the agent user: its own home, and none of the workflow user's directories."""
     isolated = {name: value for name, value in environment.items() if not name.startswith('XDG_')}
@@ -222,6 +248,11 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     passable = [str(path) for path in _ancestors(workdir, settings, Path(sys.executable))]
     _as_root('setfacl', '-m', f'{entry}:x', *passable)
     _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rwX,d:{entry}:rwX', str(workdir))
+    # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
+    tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
+    guarded = world_writable(*tools)
+    for chunk in _chunks(guarded):
+        _as_root('setfacl', '-m', f'{entry}:rX', *chunk)
     try:
         yield linux_isolation(uid, gid, environment_file, command)
     finally:
@@ -232,6 +263,8 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         _as_root('chown', '-R', '-P', '-h', f'--from={uid}', owner, str(workdir), str(settings))
         _as_root('setfacl', '-R', '-P', '-x', f'{entry},d:{entry}', str(workdir))
         _as_root('setfacl', '-x', entry, *passable)
+        for chunk in _chunks(guarded):
+            _as_root('setfacl', '-x', entry, *chunk)
 
 
 def _answer(stdout: str) -> str:
