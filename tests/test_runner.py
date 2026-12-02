@@ -445,3 +445,21 @@ def test_git_fingerprint_sees_a_replaced_or_changed_git_directory(tmp_path: Path
     assert runner.git_fingerprint(git_dir) != before
     git_dir.unlink()
     assert runner.git_fingerprint(git_dir) is None
+
+
+def test_git_fingerprint_does_not_open_a_fifo(tmp_path: Path):
+    os.mkfifo(tmp_path / '.git')
+    assert runner.git_fingerprint(tmp_path / '.git') is not None
+
+
+def test_git_entries_finds_every_git_directory_or_file(tmp_path: Path):
+    _git('init', '-q', cwd=tmp_path)
+    (tmp_path / 'sub' / 'deeper').mkdir(parents=True)
+    (tmp_path / 'sub' / 'deeper' / '.git').write_text('gitdir: elsewhere\n')
+    (tmp_path / 'other' / '.git' / 'hooks').mkdir(parents=True)
+
+    assert runner.git_entries(tmp_path) == {
+        str(tmp_path / '.git'),
+        str(tmp_path / 'sub' / 'deeper' / '.git'),
+        str(tmp_path / 'other' / '.git'),
+    }

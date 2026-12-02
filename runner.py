@@ -224,9 +224,20 @@ def git_fingerprint(git_dir: Path) -> tuple[int, int, int, str] | None:
                 digest.update(f'{mode:o}'.encode() + b'\0' + content + b'\0')
             except FileNotFoundError:
                 digest.update(b'absent\0')
-    else:
+    elif stat.S_ISREG(entry.st_mode):
+        # Only a regular file is read: opening a FIFO the agent put there would block.
         digest.update(git_dir.read_bytes())
     return entry.st_dev, entry.st_ino, stat.S_IFMT(entry.st_mode), digest.hexdigest()
+
+
+def git_entries(workdir: Path) -> set[str]:
+    """Every `.git` under `workdir`, not following links: a git step run in that directory would use it."""
+    found: set[str] = set()
+    for directory, subdirectories, files in os.walk(workdir):
+        if '.git' in subdirectories or '.git' in files:
+            found.add(os.path.join(directory, '.git'))
+        subdirectories[:] = [name for name in subdirectories if name != '.git']
+    return found
 
 
 def _stop_processes(user: str, uid: int, gid: int) -> None:
@@ -384,6 +395,9 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
         if git_dir is not None:
             _as_root('setfacl', '-R', '-P', '-m', f'{entry}:rX,d:{entry}:rX', str(git_dir))
         before = git_fingerprint(git_dir) if git_dir is not None else None
+        # A `.git` the agent adds anywhere it can write, such as next to a working directory below the
+        # checkout's root, would be the one a later git step there uses.
+        entries_before = git_entries(workdir)
 
         # A user's own ACL entry outranks the permissions everyone else gets, so these stay read-only to it.
         tools = {Path(sys.prefix).resolve(), *(Path(cache) for cache in [os.environ.get('RUNNER_TOOL_CACHE')] if cache)}
@@ -401,6 +415,8 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
                 raise RuntimeError(
                     f'the agent changed or replaced the git directory {git_dir}; later git steps would run it'
                 )
+            if added := sorted(git_entries(workdir) - entries_before):
+                raise RuntimeError(f'the agent added a git directory, {", ".join(added)}; later git steps would run it')
             running.clear()
 
         cleanup.callback(stop)
