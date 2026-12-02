@@ -118,7 +118,7 @@ def _unprivileged_gid() -> int:
             return grp.getgrnam(name).gr_gid
         except KeyError:
             continue
-    raise ValueError('`drop-sudo` needs a `nogroup` or `nobody` group to run the agent under')
+    raise ValueError('`isolate-agent` needs a `nogroup` or `nobody` group to run the agent under')
 
 
 def _as_root(*command: str) -> None:
@@ -327,7 +327,7 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
     On macOS, the workflow user loses `sudo` for the rest of the job instead: it leaves the `admin`
     group, and its own sudoers lines go. The agent still runs as the workflow user there.
     """
-    if os.environ.get('PAX_DROP_SUDO', 'true').strip().lower() == 'false':
+    if os.environ.get('PAX_ISOLATE_AGENT', 'true').strip().lower() == 'false':
         yield command
         return
     if keys := persisted_git_credentials(Path.cwd()):
@@ -341,19 +341,25 @@ def without_privileges(command: list[str], settings: Path) -> Generator[list[str
             _as_root('/bin/sh', '-c', _MACOS_DROP_SUDO, 'sh', user)
             subprocess.run(['sudo', '-K'], stdin=subprocess.DEVNULL, check=False)
             if _can_sudo():
-                raise ValueError('could not take `sudo` away from the agent; set `drop-sudo: false` to run it anyway')
+                raise ValueError(
+                    'could not take `sudo` away from the agent; set `isolate-agent: false` to run it anyway'
+                )
         yield command
         return
     if sys.platform != 'linux':
-        raise ValueError(f'`drop-sudo` is supported on Linux and macOS, not {sys.platform}; set `drop-sudo: false`')
+        raise ValueError(
+            f'`isolate-agent` is supported on Linux and macOS, not {sys.platform}; set `isolate-agent: false`'
+        )
     if shutil.which('setpriv') is None:
-        raise ValueError('`drop-sudo` needs `setpriv`, from util-linux; install it or set `drop-sudo: false`')
+        raise ValueError('`isolate-agent` needs `setpriv`, from util-linux; install it or set `isolate-agent: false`')
     if not _can_sudo():
         # No other user to switch to: nothing to drop but what a setuid program could hand out.
         yield ['setpriv', '--no-new-privs', '--', *command]
         return
     if shutil.which('setfacl') is None:
-        raise ValueError('`drop-sudo` needs `setfacl`, from the acl package; install it or set `drop-sudo: false`')
+        raise ValueError(
+            '`isolate-agent` needs `setfacl`, from the acl package; install it or set `isolate-agent: false`'
+        )
 
     gid = _unprivileged_gid()
     workdir = Path.cwd()

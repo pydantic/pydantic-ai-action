@@ -328,6 +328,30 @@ def test_start_posts_the_tracking_comment(mention_env: Path, monkeypatch: Monkey
     assert '@pax' not in post.TRACKING_TEXT
 
 
+def test_start_refuses_a_mention_on_macos(mention_env: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]):
+    """The agent can't be isolated from the job on macOS, so it doesn't answer mentions there."""
+    calls = fake_send(monkeypatch)
+    monkeypatch.setattr(post.sys, 'platform', 'darwin')
+    set_event(monkeypatch, mention_env, 'issue_comment', load('issue_comment'))
+
+    assert post.main(['post.py', 'start']) == 1
+
+    assert calls == []
+    assert 'Run mention mode on a Linux runner' in capsys.readouterr().out
+
+
+def test_start_answers_a_mention_on_macos_without_isolation(mention_env: Path, monkeypatch: MonkeyPatch):
+    """`isolate-agent: false` is a fully trusted run on every platform, as it is on Linux."""
+    calls = fake_send(monkeypatch)
+    monkeypatch.setattr(post.sys, 'platform', 'darwin')
+    monkeypatch.setenv('PAX_ISOLATE_AGENT', 'false')
+    set_event(monkeypatch, mention_env, 'issue_comment', load('issue_comment'))
+
+    assert post.main(['post.py', 'start']) == 0
+
+    assert len(calls) == 1
+
+
 def test_start_skips_without_posting(mention_env: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]):
     calls = fake_send(monkeypatch)
     event = load('issue_comment')

@@ -254,6 +254,13 @@ def start() -> int:
         _set_output('skipped', 'true')
         return 0
 
+    if sys.platform == 'darwin' and os.environ.get('PAX_ISOLATE_AGENT', 'true').strip().lower() != 'false':
+        print(
+            '::error::Mention mode runs the agent on text from the issue or pull request, and the action can only '
+            'isolate the agent from the rest of the job on Linux. Run mention mode on a Linux runner.'
+        )
+        return 1
+
     call = create_comment_call(
         os.environ['GITHUB_API_URL'],
         os.environ['GITHUB_REPOSITORY'],

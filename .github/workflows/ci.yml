@@ -84,11 +84,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # The control for the steering check below: with `drop-sudo` off, the same agent finds `sudo`
+      # The control for the steering check below: with `isolate-agent` off, the same agent finds `sudo`
       # (and on Linux the Docker socket), so a "nothing" there means the drop worked. First, because
       # on macOS the drop lasts for the rest of the job.
       - id: privileged
-        name: Run the steering agent with drop-sudo off
+        name: Run the steering agent with isolate-agent off
         # The job exists to run the action as checked out, so the workspace form is the point.
         uses: ./ # zizmor: ignore[self-repository]
         with:
@@ -96,7 +96,7 @@ jobs:
           agent: e2e_agents:steering
           prompt: Review the change.
           pip-install: ./tests/fixtures/e2e_agents
-          drop-sudo: false
+          isolate-agent: false
 
       - id: pax
         name: Run Pax's own agent

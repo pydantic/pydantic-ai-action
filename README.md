@@ -38,7 +38,7 @@ In a workflow that runs this action:
 
 - **Keep `permissions:` at the minimum** the job needs, and don't pass `GITHUB_TOKEN` to the step.
 - **Check out with `persist-credentials: false`**, so the checkout doesn't leave a credential on
-  disk for the agent to read. With `drop-sudo` on, the action refuses to run the agent when the
+  disk for the agent to read. With `isolate-agent` on, the action refuses to run the agent when the
   checkout's git config keeps one.
 - **Guard `pull_request` jobs to your own repository's branches.** A fork's pull request gets no
   secrets, so the step would fail anyway, and its prompt and code are the attacker's. To make a
@@ -77,10 +77,11 @@ What the action and Pax do on their side:
   stopped, the run fails and the user and its files are left for you to inspect. The steps after
   it keep `sudo`.
   Without passwordless `sudo`, there is no other user to switch to, and the agent only gets
-  `no_new_privs`. `drop-sudo: false` turns all of this off.
+  `no_new_privs`. `isolate-agent: false` turns all of this off.
 - **On macOS, the workflow user loses `sudo` for the rest of the job**, so the agent can't read the
   runner's memory, but it still runs as the workflow user and can change files later steps run.
-  Don't use mention mode or give later steps in the job a write token on macOS if that matters.
+  So the action doesn't answer mentions on macOS, and you shouldn't give later steps in the job a
+  write token there.
 - **The runner's command files and tokens are kept out of the agent's environment.** Pax is started without
   `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STATE`, the OIDC token request variables, or the cache and
   runtime tokens, so no command it runs can find them, not even in a process's starting
@@ -182,6 +183,9 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
+- **Linux only.** On macOS the agent can't be isolated from the rest of the job (see
+  [Security](#security)), so a mention fails the run with an error instead of being answered, unless
+  `isolate-agent` is `false`.
 - **The trigger.** A new comment (or, for `issues`, a new issue's body) must contain `trigger-phrase`,
   `@pax` by default. Editing a comment doesn't run it again, and comments by bots never run it.
 - **Trusted authors only.** The author's `author_association` must be in `trusted-associations`,
@@ -201,9 +205,9 @@ jobs:
   on other events they stay required.
 - **The token goes to the reply steps, not the agent.** `github-token`, `${{ github.token }}` by
   default, goes only to the two small steps outside the agent's process that post and edit the
-  comment. On Linux, the agent runs as its own user and can't reach the token or change those steps;
-  on macOS it can change them, as described under [Security](#security). A reply to a review
-  comment goes to the pull request's conversation, not inline. The answer is cut at 60000 characters,
+  comment. With `isolate-agent` on, the agent runs as its own user and can't reach the token or
+  change those steps. A reply to a review comment goes to the pull request's conversation, not
+  inline. The answer is cut at 60000 characters,
   and a failed run edits the comment into a note linking to the run.
 - **The answer is cleaned before it is posted, which makes leaking a secret through it harder, not
   impossible.** The reply step replaces the value of every secret-looking variable it can see
@@ -278,7 +282,7 @@ and `spec` extras. Any other provider is a `pip-install` away.
 | `working-directory` | `.` | The directory packages are installed from and the agent runs in. |
 | `trigger-phrase` | `@pax` | In mention mode, the text a comment or issue must contain for the action to answer it. |
 | `trusted-associations` | `OWNER MEMBER COLLABORATOR` | In mention mode, the author associations whose mentions are answered, separated by spaces. |
-| `drop-sudo` | `true` | On Linux, run the agent as its own user, unable to use `sudo`, setuid programs or the Docker socket. On macOS, take `sudo` away for the rest of the job. See [Security](#security). |
+| `isolate-agent` | `true` | On Linux, run the agent as its own user, unable to use `sudo`, setuid programs or the Docker socket. On macOS, take `sudo` away for the rest of the job and refuse mention mode. See [Security](#security). |
 | `github-token` | `${{ github.token }}` | In mention mode, the token that posts and edits the reply comment. Only those two steps get it, never the agent. |
 
 ## Outputs
@@ -298,7 +302,7 @@ want it traced.
 
 ## Runners
 
-Linux and macOS runners. Windows is not supported.
+Linux and macOS runners; mention mode needs Linux. Windows is not supported.
 
 ## License
 

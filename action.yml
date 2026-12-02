@@ -54,8 +54,8 @@ inputs:
     description: The author associations, separated by spaces, whose mentions the agent answers on those events.
     required: false
     default: OWNER MEMBER COLLABORATOR
-  drop-sudo:
-    description: On Linux, run the agent as its own user, unable to use sudo, setuid programs or the Docker socket, or to change the files later steps run. On macOS, take sudo away for the rest of the job. Set to false only for a fully trusted run.
+  isolate-agent:
+    description: On Linux, run the agent as its own user, unable to use sudo, setuid programs or the Docker socket, or to change the files later steps run. On macOS, take sudo away for the rest of the job and refuse mention mode, since the agent can't be isolated there. Set to false only for a fully trusted run.
     required: false
     default: 'true'
   github-token:
@@ -91,6 +91,7 @@ runs:
         PAX_GITHUB_TOKEN: ${{ inputs.github-token }}
         PAX_TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
         PAX_TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
+        PAX_ISOLATE_AGENT: ${{ inputs.isolate-agent }}
       run: python3 -I "$GITHUB_ACTION_PATH/post.py" start
 
     - name: Install Pax
@@ -142,7 +143,7 @@ runs:
         PAX_PROMPT_FILE: ${{ inputs.prompt-file }}
         PAX_TRIGGER_PHRASE: ${{ inputs.trigger-phrase }}
         PAX_TRUSTED_ASSOCIATIONS: ${{ inputs.trusted-associations }}
-        PAX_DROP_SUDO: ${{ inputs.drop-sudo }}
+        PAX_ISOLATE_AGENT: ${{ inputs.isolate-agent }}
       # Started without the runner's command files and tokens, rather than only having the runner
       # drop them once it is running: a process's starting environment stays readable under
       # `/proc` to every command it runs, and `exec` leaves no shell above it still holding them.

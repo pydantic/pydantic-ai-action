@@ -44,7 +44,7 @@ INPUTS = (
     'PAX_PROMPT_FILE',
     'PAX_TRIGGER_PHRASE',
     'PAX_TRUSTED_ASSOCIATIONS',
-    'PAX_DROP_SUDO',
+    'PAX_ISOLATE_AGENT',
     'GITHUB_EVENT_NAME',
     'GITHUB_EVENT_PATH',
 )
@@ -321,8 +321,8 @@ def test_agent_cannot_see_runner_state(inputs: Path, monkeypatch: MonkeyPatch, c
     assert (inputs / 'summary').read_text()
 
 
-def test_drop_sudo_false_runs_the_command_as_is(inputs: Path, monkeypatch: MonkeyPatch):
-    monkeypatch.setenv('PAX_DROP_SUDO', 'false')
+def test_isolate_agent_false_runs_the_command_as_is(inputs: Path, monkeypatch: MonkeyPatch):
+    monkeypatch.setenv('PAX_ISOLATE_AGENT', 'false')
     with runner.without_privileges(['pax'], inputs) as command:
         assert command == ['pax']
 
@@ -369,7 +369,7 @@ def test_the_agent_user_gets_its_own_home(inputs: Path):
     }
 
 
-def test_drop_sudo_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
+def test_isolate_agent_needs_linux_or_macos(inputs: Path, monkeypatch: MonkeyPatch):
     monkeypatch.setattr(runner.sys, 'platform', 'win32')
     with pytest.raises(ValueError, match='supported on Linux and macOS'):
         with runner.without_privileges(['pax'], inputs):
