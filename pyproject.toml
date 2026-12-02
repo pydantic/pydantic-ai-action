@@ -3,6 +3,7 @@
 # run the same Pax release, so keep this pin equal to the `pax-version` default in `action.yml`.
 [project]
 name = "pax-action"
+# Version 0 until Pax 1.0; see RELEASING.md. Releases are tags, not this field.
 version = "0"
 requires-python = ">=3.11"
 

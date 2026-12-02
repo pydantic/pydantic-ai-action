@@ -14,8 +14,8 @@ through it. Pax gets one prompt, runs headless, and gives you back what it said 
     OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-The action has no `v1` yet: its inputs may still change until it ships together with Pax 1.0. Pin it
-to a full commit SHA.
+The action is at version 0, like Pax: an input may still change between `v0.x` releases, and `v1`
+ships together with Pax 1.0. Pin it to a full commit SHA.
 
 [GitHub Actions](https://pydantic.dev/docs/ai/integrations/github-actions/) in the Pydantic AI docs
 covers when to use this action and when to use
