@@ -40,6 +40,8 @@ def mention_env(monkeypatch: MonkeyPatch, tmp_path: Path) -> Path:
             monkeypatch.delenv(name)
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    # Never `sudo` on a developer's machine; a GitHub-hosted runner's is the end-to-end job's to check.
+    monkeypatch.setattr(runner, '_can_sudo', lambda: False)
     return tmp_path
 
 
